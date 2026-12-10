@@ -173,6 +173,8 @@ echo "owntracks:///config?inline=$(openssl enc -a -A -in alex.otrc)"
 
 The file and the link both hold the device secret. Treat them like a password.
 
+Since the May 2026 releases (iOS 26.2.3), the apps refuse configuration files and links until the owner allows them once: in OwnTracks open **Settings** → **Remote Control** → switch on **Allow external configuration** and confirm. Do that before tapping the link. It can be switched off again afterwards.
+
 ### 4.4 Retention
 
 - Store raw points (`location_points`) for **max 90 days**.
