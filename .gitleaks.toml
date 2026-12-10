@@ -3,13 +3,12 @@ title = "OpenEnvelope Gitleaks Config"
 [extend]
 useDefault = true
 
-[[rules]]
-id = "synthetic-test-data"
-description = "Allow synthetic test data"
-regex = '''(4111-?1111-?1111-?1111|Alex|Sam|alex@example\.com|sam@example\.com)'''
-[[rules.allowlist]]
-paths = [
-    '''(^|\/)fixtures\/''',
-    '''(^|\/)test.*\.(ts|js|json)$''',
-    '''README\.md$''',
+# Values that look like secrets to the default rules and are not: the test card number, the example
+# household's addresses, and the deliberately wrong login in the docs' smoke check.
+[allowlist]
+description = "Synthetic test data and documented placeholders"
+regexes = [
+    '''4111-?1111-?1111-?1111''',
+    '''(alex|sam)@example\.com''',
+    '''wrong:wrong''',
 ]
