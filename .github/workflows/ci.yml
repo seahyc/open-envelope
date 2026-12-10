@@ -36,7 +36,7 @@ jobs:
         run: npm run test:ci
 
       - name: Build Docker image
-        run: docker build -t openenvelope:local .
+        run: docker build -t open-envelope:local .
 
       - name: Hardened compose smoke (health + synthetic import)
         run: bash scripts/docker-compose-smoke.sh

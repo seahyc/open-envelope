@@ -11,7 +11,16 @@ import { householdIdForMember } from '../../lib/member-identity.js';
 import { runWithHouseholdAsync } from '../../lib/tenancy.js';
 
 const RATE_WINDOW_MS = 60_000;
-const RATE_MAX = 60;
+/**
+ * Posts per device per minute. The apps send one POST per point and replay an offline
+ * queue back to back, so this only has to stop a runaway client, not shape normal use.
+ */
+const RATE_MAX = 600;
+/**
+ * Status for a throttled device. OwnTracks iOS deletes a queued point on any 4xx (and shows
+ * an alert) but keeps it and retries on 5xx, so throttling with 429 would lose points.
+ */
+export const LOCATION_THROTTLE_STATUS = 503;
 
 export class LocationIngestService {
   private hits = new Map<string, number[]>();
@@ -58,7 +67,7 @@ export class LocationIngestService {
   async ingest(
     headers: { authorization?: string | null },
     body: unknown
-  ): Promise<{ status: number; accepted?: number; householdId?: string | null }> {
+  ): Promise<{ status: number; accepted?: number; duplicates?: number; householdId?: string | null }> {
     if (!contextFlag('location')) return { status: 404 };
     const basic = parseBasic(headers.authorization);
     if (!basic) return { status: 401 };
@@ -70,7 +79,7 @@ export class LocationIngestService {
     if (!device || !verifySecret(basic.pass, device.secret_salt, device.secret_hash)) {
       return { status: 401 };
     }
-    if (this.overLimit(device.id)) return { status: 429 };
+    if (this.overLimit(device.id)) return { status: LOCATION_THROTTLE_STATUS };
 
     let payload: unknown;
     try {
@@ -93,7 +102,19 @@ export class LocationIngestService {
     const points = parseOwnTracksBody(payload);
     const received = this.now();
     let accepted = 0;
+    let duplicates = 0;
+    const seen = this.db.prepare(`
+      SELECT 1 AS ok FROM location_points
+      WHERE member_id = ? AND device_id = ? AND recorded_at = ? AND lat = ? AND lng = ?
+      LIMIT 1
+    `);
     for (const point of points) {
+      const recordedAt = point.tst < 1e12 ? point.tst * 1000 : point.tst;
+      // The app re-sends a point when it never saw our reply; store it once.
+      if (seen.get(device.member_id, device.id, recordedAt, point.lat, point.lon)) {
+        duplicates += 1;
+        continue;
+      }
       this.db.prepare(`
         INSERT INTO location_points (
           id, household_id, member_id, device_id, lat, lng, accuracy_m, recorded_at, received_at, raw_json
@@ -106,9 +127,9 @@ export class LocationIngestService {
         point.lat,
         point.lon,
         point.acc ?? null,
-        point.tst < 1e12 ? point.tst * 1000 : point.tst,
+        recordedAt,
         received,
-        JSON.stringify({ lat: point.lat, lon: point.lon, tst: point.tst, acc: point.acc }),
+        JSON.stringify({ lat: point.lat, lon: point.lon, tst: point.tst, acc: point.acc, tid: point.tid, ...point.extra }),
       );
       accepted += 1;
     }
@@ -121,7 +142,7 @@ export class LocationIngestService {
     } catch (error) {
       logger.warn('Location post-process failed', { error: error instanceof Error ? error.message : String(error) });
     }
-    return { status: 202, accepted, householdId };
+    return { status: 202, accepted, duplicates, householdId };
   }
 
   private overLimit(deviceId: string): boolean {

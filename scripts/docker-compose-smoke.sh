@@ -5,7 +5,7 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-IMAGE="${COMPOSE_IMAGE:-openenvelope:local}"
+IMAGE="${COMPOSE_IMAGE:-open-envelope:local}"
 NAME="${SMOKE_CONTAINER:-openenvelope-smoke}"
 PORT="${SMOKE_PORT:-3100}"
 

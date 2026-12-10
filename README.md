@@ -104,6 +104,7 @@ Environment variables (see `.env.example`):
 - `AUTH_SIGNUP=1` required (with `AUTH_MODE=session`) to enable Google / magic-link sign-up; default off
 - `AUTH_MAGIC_CAPTURE=1` (dev/test only: magic-link URL in JSON, no SMTP)
 - `INGEST_API_KEY` for webhook ingestion
+- `CONTEXT_LOCATION` + `LOCATION_DEVICES`, `CONTEXT_SMS` + `SMS_FEEDS` for the phone feeds (see "Phone Feeds")
 - `DEMO_MODE=true` to load synthetic data on startup
 - `LLM_PROVIDER=none|codex|openai` for optional AI features (hosted: app-level key + per-household cap; self-host: bring your own)
 - Product spec: `docs/ux/onboarding-general.md`
@@ -393,6 +394,17 @@ On Gmail the poller searches **All Mail**, so alerts that you archive or auto-fo
 Use `workers/email-ingest`. It signs each message with `EMAIL_INGEST_HMAC_SECRET`. Its README covers deployment, the single catch-all routing rule, and the app env (`EMAIL_INGEST_DOMAIN`, `EMAIL_INGEST_HMAC_SECRET`, `PUBLIC_ORIGIN`). Then forward bank alerts to the member's ingest address, for example with a Gmail filter.
 
 The older `cloudflare-worker/` script authenticates with `X-API-Key`. When `EMAIL_INGEST_HMAC_SECRET` is set, the app rejects that header with a 401, so do not deploy it next to an HMAC setup.
+
+### Phone Feeds (Optional)
+
+Two feeds a phone can send straight to your server. Both are off by default and both sit on the public ingest path with their own per-device secret. Details, limits and phone setup are in `docs/ux/context-signals.md` (§4 and §19).
+
+| Feed | Endpoint | Turn on with | Phone side |
+| --- | --- | --- | --- |
+| Location | `POST /api/ingest/location` | `CONTEXT_LOCATION=1`, `LOCATION_DEVICES=deviceId:member:secret` | OwnTracks app in HTTP mode; import a `.otrc` file or tap an `owntracks:///config?inline=...` link |
+| SMS bank alerts | `POST /api/ingest/sms` | `CONTEXT_SMS=1`, `SMS_FEEDS=feedId:member:secret` | iOS Shortcuts automation: "Message contains ..." → Get Contents of URL |
+
+SMS that looks like a one-time code is dropped and never stored. An SMS from a known bank that reads as a complete card or account alert goes through the same pipeline as an email alert; everything else is kept as raw text for 90 days.
 
 ## Backup and Restore
 

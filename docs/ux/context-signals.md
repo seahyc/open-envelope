@@ -27,6 +27,7 @@ Links are **evidence**, never automatic ledger writes. Splitting a charge into o
 | `CONTEXT_ORDERS` | off | Receipt parsers on inbound mail |
 | `CONTEXT_TRIANGULATE` | off | Matching step + Review/ledger snippets |
 | `CONTEXT_WEBHOOK` | off | `POST /api/hooks/:hookId` (auth still runs when off) |
+| `CONTEXT_SMS` | off | `POST /api/ingest/sms` (§19) |
 
 Accepted truthy tokens: `1`, `true`, `on`, `yes` (case-insensitive). Anything else, including unset, is off.
 
@@ -104,8 +105,10 @@ Smoke check after you apply it: `curl -i -u 'wrong:wrong' -H 'Content-Type: appl
 - Password = random per-device secret, stored **hashed** (scrypt + salt) in `location_devices`.
 - Optional OwnTracks payload encryption: `_type: encrypted` + `data` (libsodium secretbox / XSalsa20-Poly1305). The server decrypts with a per-device key from `LOCATION_ENCRYPT_KEYS`. Paste the **same** string the app uses as Encryption Key: a passphrase of at most 32 UTF-8 bytes (NUL-padded to 32, as OwnTracks iOS/Android do), or 64-char hex / standard base64 of a 32-byte key. Keys never go in the repo or in SQLite plaintext. No comma in the passphrase (env list separator).
 - Accept `_type: location` objects, or a JSON **array** (offline queue, including encrypted items in the array). Ignore every other `_type` (cmd, lwt, beacon, …) with `202` and no body of interest.
-- Rate-limit per device (60 posts / minute). Excess → `429`.
-- Anything else (missing/wrong Basic, unknown device, decrypt fail) → **`401` with empty body**. No hint.
+- Rate-limit per device (600 posts / minute, enough for an offline queue replayed one POST per point). Excess → **`503` with `Retry-After: 60`**, not `429`: OwnTracks iOS deletes a queued point on any `4xx` (and shows an alert) but keeps it and retries on `5xx`.
+- A point the app sends twice (it never saw the first reply) is stored once: same device, `tst`, `lat` and `lon`.
+- Bodies over 256 KiB → `413`.
+- Anything else (missing/wrong Basic, unknown device, decrypt fail) → **`401` with empty body**. No hint. On iOS a `401` shows an alert and drops that point, so a wrong password is visible on the phone.
 
 When `CONTEXT_LOCATION` is off → `404`.
 
@@ -138,11 +141,39 @@ Provision the device first on the server (`LOCATION_DEVICES=alex-iphone:Alex:<ra
 7. **Monitoring**: **Significant** / **Significant changes** (`monitoring = 1`). Not Move.
 8. Optional: **Autostart on boot** on.
 
-A successful publish is any HTTP **2xx**. This endpoint returns `202` with `{ "accepted": N }` for location points, `202` with `{ "accepted": 0 }` for ignored `_type`s, and empty-body `401` / `404` / `429` otherwise. Offline OwnTracks queues replay as a JSON array of `_type: location` (or encrypted wrappers); the endpoint accepts that batch.
+A successful publish is any HTTP **2xx**. This endpoint returns `200` with an empty JSON array `[]`, which is what the OwnTracks Booklet ("HTTP" page) says an endpoint returns when it has no messages for the device. Do not return a JSON object: the iOS app treats a bare object as a message for the device. The number of new points stored is in the `X-OE-Accepted` response header (`0` for ignored `_type`s, zero-length bodies and re-sent points). Empty-body `401` / `404` / `413` / `503` otherwise. The apps POST one message per request; a JSON array of `_type: location` (or encrypted wrappers) is accepted too.
+
+Stored per point: `lat`, `lon`, `tst`, `acc`, plus the small optional fields `tid`, `alt`, `vel`, `cog`, `batt`, `bs`, `m`, `t`, `conn`. Wi-Fi names (`SSID`, `BSSID`), `topic`, regions and everything else are dropped.
 
 Home Assistant’s OwnTracks integration can POST the same JSON with the same Basic credentials.
 
 Config-file equivalents (`*.otrc`): `mode: 3` (HTTP), `url`, `auth: true`, `username`, `password`, optional `encryptionKey`, `monitoring: 1`.
+
+**One-tap setup.** Both apps import a configuration from a file or a link (OwnTracks Booklet, "Remote configuration"), so nothing needs typing on the phone:
+
+```json
+{
+  "_type": "configuration",
+  "mode": 3,
+  "url": "https://<host>/api/ingest/location",
+  "auth": true,
+  "username": "alex-iphone",
+  "password": "<per-device secret>",
+  "deviceId": "iphone",
+  "tid": "AX",
+  "monitoring": 1
+}
+```
+
+Save it as `alex.otrc` and open it on the phone (AirDrop, Files, mail), or turn it into a link and tap it or scan it as a QR code:
+
+```bash
+echo "owntracks:///config?inline=$(openssl enc -a -A -in alex.otrc)"
+```
+
+The file and the link both hold the device secret. Treat them like a password.
+
+Since the May 2026 releases (iOS 26.2.3), the apps refuse configuration files and links until the owner allows them once: in OwnTracks open **Settings** → **Remote Control** → switch on **Allow external configuration** and confirm. Do that before tapping the link. It can be switched off again afterwards.
 
 ### 4.4 Retention
 
@@ -254,6 +285,7 @@ See `src/server/db/migrations.ts` version 10, name `context_signals`, and versio
 - `member_calendar_feeds.last_error` / `last_fetched_at`
 - `orders.source` — `email` | `extension` | `webhook` | (queued) `wallet`
 - `ingest_hooks` / `ingest_hook_events` — per-member webhook endpoints, sealed secrets, mapping templates, 30-day raw payloads (v16)
+- `sms_feeds` / `sms_messages`: per-feed hashed token and counters; raw text of forwarded messages, 90 days (v21, §19)
 
 ## 10. Secrets / env (not in repo)
 
@@ -261,6 +293,8 @@ See `src/server/db/migrations.ts` version 10, name `context_signals`, and versio
 | --- | --- |
 | `CONTEXT_LOCATION` / `CONTEXT_CALENDAR` / `CONTEXT_ORDERS` / `CONTEXT_TRIANGULATE` / `CONTEXT_WEBHOOK` | Feature flags (default off) |
 | `LOCATION_DEVICES` | `deviceId:memberSlug:secret` comma-separated; hashed at boot |
+| `CONTEXT_SMS` | Feature flag for SMS ingest (default off) |
+| `SMS_FEEDS` | `feedId:memberSlug:secret` comma-separated; hashed at boot. Secret at least 24 characters, no dot |
 | `LOCATION_ENCRYPT_KEYS` | `deviceId=<passphrase>` (≤32 chars, NUL-padded) or `deviceId=<64-hex>` or `deviceId=<base64-32>` for OwnTracks secretbox |
 | `CALENDAR_ICAL_URLS` | `memberSlug=https://calendar.google.com/calendar/ical/…/basic.ics` |
 | `CONTEXT_SECRET_KEY` | 32-byte hex/base64; AES-GCM for iCal URLs at rest |
@@ -279,6 +313,8 @@ Plus existing Access JWT env for the rest of `/api/*`. Location, email, orders, 
 - 401 on location ingest has **no** body.
 - 401 on email ingest (bad HMAC / unknown mailbox), orders ingest (bad token), and webhook ingest (bad HMAC / bearer / unknown hook / replay) has **no** body.
 - Retention job deletes `location_points` older than 90 days and `inbound_mail` / `ingest_hook_events` (+ blobs) older than 30 days; does not delete visits or confirmed links.
+- SMS ingest never stores a message that looks like a one-time code. Only a per-feed counter moves; the text is not stored, logged or sent anywhere. Other forwarded texts are kept 90 days (`sms_messages`).
+- 401 on SMS ingest (bad or missing token) has **no** body.
 - Wallet zip passwords are typed in the browser and never stored (queued §16).
 
 ## 12. Connections (this build)
@@ -323,6 +359,7 @@ Same recipe as §4.1 (second self-hosted app, more specific path, Bypass + Inclu
 | `OpenEnvelope email ingest` | `api/ingest/email` | `Bypass Email ingest` — Action **Bypass**, Include **Everyone** |
 | `OpenEnvelope orders ingest` | `api/ingest/orders` | `Bypass orders ingest` — Action **Bypass**, Include **Everyone** |
 | `OpenEnvelope webhook ingest` | `api/hooks/*` | `Bypass webhook ingest` — Action **Bypass**, Include **Everyone** |
+| `OpenEnvelope SMS ingest` | `api/ingest/sms` | `Bypass SMS ingest`: Action **Bypass**, Include **Everyone** |
 
 Do not Bypass the origin-wide app. Smoke: unsigned `curl` to email, orders, or a hook URL must hit origin and return **401 empty body**, not an Access login page.
 
@@ -602,3 +639,68 @@ iOS Shortcuts: **Get Contents of URL** → Method POST → URL the hook URL → 
 ### 18.8 Tests
 
 `tests/unit/webhook-ingest.test.ts` — signature, replay window, signature reuse, bearer idempotency, JSONPath mapping, txn_alert does not create transactions. Rate-limit test may skip.
+
+## 19. SMS (bank alerts from a phone)
+
+Some banks only send transaction alerts by SMS. iOS apps cannot read SMS, but a Shortcuts personal automation can POST each matching text to your own server. Android can do the same with Tasker or a similar tool.
+
+### 19.1 Endpoint
+
+`POST /api/ingest/sms`, `Content-Type: application/json`. Put the path on Cloudflare Access **Bypass** (§13.2); the app JWT middleware already skips it. Off unless `CONTEXT_SMS` is on (`404` empty).
+
+```json
+{ "sender": "OCBC", "body": "Card ending 2345 was charged SGD 125.50 at GROCERY STORE on 11/12/26 16:52.", "received_at": "2026-12-11T16:52:30+08:00" }
+```
+
+| Field | Rule |
+| --- | --- |
+| `sender` (or `from`) | Wanted, but may be empty (a phone automation cannot always read a bank's sender name). Trimmed to 128 characters |
+| `body` (or `text`, `message`, `content`) | Required. At most 4000 characters |
+| `received_at` | Optional. ISO 8601 or Unix epoch, at most two days old and not in the future (five minutes of clock drift allowed). Anything else is ignored and the server's receive time is used, so a Shortcut can leave it out |
+
+### 19.2 Auth and limits
+
+`Authorization: Bearer sms.<feedId>.<secret>`. One feed per phone, provisioned with `SMS_FEEDS=feedId:memberSlug:secret` (hashed with scrypt at boot, like `LOCATION_DEVICES`). Change the secret in the env and restart to rotate it. Remove the entry and restart to switch the feed off.
+
+| Case | Response |
+| --- | --- |
+| Stored | `200` `{ "stored": true, "id": "...", "kind": "alert" or "raw" }` |
+| Same sender and text again within a minute | `200` `{ "stored": false, "duplicate": true }` |
+| Looks like a one-time code | `200` `{ "stored": false, "dropped": "otp" }` |
+| Missing, wrong or unknown token | `401` empty |
+| Request over 16 KiB, or text over 4000 characters | `413` empty |
+| More than 30 posts / minute / feed | `429` empty |
+| Not JSON, or no text | `400` |
+
+Wrong secrets for a known feed are checked at most 10 times a minute; further tries are refused without the slow hash, and the real token keeps working.
+
+`GET /api/connections/sms` (signed in) shows each feed's last-received time and its counts: received, stored, alerts, duplicates, one-time codes dropped. It never returns message text.
+
+### 19.3 One-time codes
+
+Checked before anything is stored: a code word (OTP, verification code, passcode, TAC, 验证码, ...) together with a number that is not clearly an amount, a card ending, a date, a phone number or a reference. This errs towards dropping, so a bank alert that also quotes a code is lost on purpose. Dropped messages leave nothing but `sms_feeds.otp_dropped_count`.
+
+### 19.4 What happens to a stored message
+
+1. Every stored message is a row in `sms_messages` with its raw text (90 days).
+2. If the sender is a bank we know (`BANK_ALERT_HINTS`: DBS/POSB, OCBC, UOB, Citi, HSBC, Standard Chartered, Maybank, Trust, GXS, Amex; with no sender at all, a bank named in the text counts; a phone number or any other sender never does), the text is not marked `<ADV>`, and the email alert extractor reads a complete alert from it (amount, merchant, card or account ending, confidence at least 0.6), it becomes a provisional observation (`adapter_name = sms-alert`, `is_statement = 0`) and runs the same pipeline as an email alert: a `pending` transaction, or a merge into the row that already exists. The statement is still the source of truth.
+3. Anything else stays a **raw context signal**: stored, counted, and not yet read by any matcher. There is no LLM step on this path.
+
+A bank that sends both an email and an SMS for one charge would otherwise make two `pending` rows. The matcher treats an email alert and an SMS alert on the same account, for the same amount and sign, within 15 minutes of each other, as one charge (the merchant wording differs between channels, so it is not compared). Two alerts on the same channel are still two charges.
+
+The SMS formats are modelled on the email alert wording and on synthetic samples. They have not been checked against every bank's real texts. A text that does not match stays raw rather than guessing.
+
+### 19.5 iOS Shortcut
+
+1. Shortcuts → **Automation** → **+** → **Message**.
+2. **Message Contains**: a word every alert has (for example `SGD`). Leave **Sender** alone: it only takes contacts and phone numbers, not a bank's sender name. Choose **Run Immediately**. Next.
+3. **New Blank Automation** → add **Get Contents of URL**.
+4. URL: `https://<host>/api/ingest/sms`. Method: **POST**.
+5. Headers: `Authorization` = `Bearer sms.<feedId>.<secret>`.
+6. Request Body: **JSON**. Add `sender` = Shortcut Input → **Sender**, and `body` = Shortcut Input → **Content**. Done.
+
+One automation takes one phrase, so make one automation per phrase. Needs iOS 17 or later for **Run Immediately** on the Message trigger.
+
+### 19.6 Tests
+
+`tests/unit/sms-otp.test.ts`, `tests/unit/sms-ingest.test.ts`, `tests/integration/sms-ingest-route.test.ts`. OwnTracks HTTP behaviour: `tests/integration/location-ingest-route.test.ts`.

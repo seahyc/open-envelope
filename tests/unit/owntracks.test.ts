@@ -69,4 +69,27 @@ describe('OwnTracks payload helpers', () => {
     ]);
     expect(points).toEqual([{ lat: 1.36, lon: 103.99, tst: 10, acc: undefined, tid: undefined, _type: 'location' }]);
   });
+
+  it('keeps the small optional fields and drops everything else', () => {
+    const [point] = parseOwnTracksBody({
+      _type: 'location', lat: '1.36', lon: 103.99, tst: 1_771_000_000, acc: 13, tid: 'AX',
+      batt: 64, bs: 1, vel: 0, alt: 21, cog: 270, m: 1, t: 'u', conn: 'w',
+      topic: 'owntracks/alex/iphone', SSID: 'Example WiFi', BSSID: '00:11:22:33:44:55', inregions: ['Home'],
+    });
+    expect(point).toEqual({
+      lat: 1.36, lon: 103.99, tst: 1_771_000_000, acc: 13, tid: 'AX', _type: 'location',
+      extra: { alt: 21, vel: 0, cog: 270, batt: 64, bs: 1, m: 1, t: 'u', conn: 'w' },
+    });
+  });
+
+  it('skips a location whose coordinates or time are missing or out of range', () => {
+    const base = { _type: 'location', lat: 1.36, lon: 103.99, tst: 1_771_000_000 };
+    for (const bad of [
+      { ...base, lat: null }, { ...base, lon: undefined }, { ...base, lat: '' }, { ...base, lat: true },
+      { ...base, lat: 90.5 }, { ...base, lon: 181 }, { ...base, tst: 0 }, { ...base, tst: null },
+    ]) {
+      expect(parseOwnTracksBody(bad)).toEqual([]);
+    }
+    expect(parseOwnTracksBody({ ...base, lng: 103.99, lon: undefined })).toHaveLength(1);
+  });
 });

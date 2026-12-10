@@ -62,12 +62,14 @@ describe('household query isolation', () => {
     db.prepare(
       "INSERT INTO envelopes (id, household_id, name, owner, created_at) VALUES ('env-2', 'hh-2', 'Hidden', 'shared', ?)"
     ).run(now);
+    // Same month the RTA test asks for. A fixed month here made that test fail once the month rolled over.
+    const month = new Date(now).toISOString().slice(0, 7);
     db.prepare(
-      "INSERT INTO budget_allocations (id, household_id, envelope_id, month, allocated_cents, created_at) VALUES ('ba-1', 'hh-1', 'env-1', '2026-10', 10000, ?)"
-    ).run(now);
+      "INSERT INTO budget_allocations (id, household_id, envelope_id, month, allocated_cents, created_at) VALUES ('ba-1', 'hh-1', 'env-1', ?, 10000, ?)"
+    ).run(month, now);
     db.prepare(
-      "INSERT INTO budget_allocations (id, household_id, envelope_id, month, allocated_cents, created_at) VALUES ('ba-2', 'hh-2', 'env-2', '2026-10', 888888, ?)"
-    ).run(now);
+      "INSERT INTO budget_allocations (id, household_id, envelope_id, month, allocated_cents, created_at) VALUES ('ba-2', 'hh-2', 'env-2', ?, 888888, ?)"
+    ).run(month, now);
   });
 
   it('onboarding counts only the current household', () => {

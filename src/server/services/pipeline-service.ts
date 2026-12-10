@@ -57,6 +57,13 @@ function stageMeta(id: string): { name: string; version: string; description: st
   };
 }
 
+/** A bank can report one charge by email and by SMS; the two alerts land within minutes. */
+export const CROSS_CHANNEL_ALERT_WINDOW_MS = 15 * 60 * 1000;
+
+function alertChannel(adapterName: string): 'sms' | 'email' {
+  return adapterName.startsWith('sms-') ? 'sms' : 'email';
+}
+
 export interface PipelineResult {
   documentHash: string;
   adapterName: string;
@@ -496,10 +503,8 @@ export class PipelineService {
 
     const merchantPrefix = obs.merchant_text.substring(0, 20);
     const filteredCandidates = candidates.filter(candidate => {
-      if (!candidate.merchant_text.includes(merchantPrefix) && !merchantsCompatible(obs.merchant_text, candidate.merchant_text)) {
-        return false;
-      }
       const existingObsIds = JSON.parse(candidate.observation_ids) as string[];
+      let otherChannelAlerts = 0;
       for (const existingObsId of existingObsIds) {
         const existingObs = this.db.prepare('SELECT adapter_name, is_statement FROM observations WHERE id = ?').get(existingObsId) as { adapter_name: string; is_statement: number } | undefined;
         if (existingObs) {
@@ -507,13 +512,23 @@ export class PipelineService {
           const existingIsAlert = !existingIsStatement && (
             existingObs.adapter_name.startsWith('email-') || existingObs.adapter_name.includes('alert')
           );
-          
-          if ((isAlertAdapter && existingIsAlert) || (isStatement && existingIsStatement)) {
+
+          if (isStatement && existingIsStatement) {
             return false;
+          }
+          if (isAlertAdapter && existingIsAlert) {
+            // Two alerts on one channel are two charges. An email alert and an SMS alert can be one.
+            if (alertChannel(existingObs.adapter_name) === alertChannel(adapterName)) return false;
+            otherChannelAlerts += 1;
           }
         }
       }
-      return true;
+      if (otherChannelAlerts > 0) {
+        // Same account, amount and sign, minutes apart, reported on the other channel: the same
+        // charge. The two channels word the merchant differently, so the text is not compared.
+        return Math.abs(candidate.timestamp - obs.timestamp) <= CROSS_CHANNEL_ALERT_WINDOW_MS;
+      }
+      return candidate.merchant_text.includes(merchantPrefix) || merchantsCompatible(obs.merchant_text, candidate.merchant_text);
     });
 
     if (filteredCandidates.length > 1) {
