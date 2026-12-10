@@ -56,6 +56,8 @@ export const TENANT_TABLES = [
   'ingest_hooks',
   'ingest_hook_events',
   'order_sync_state',
+  'sms_feeds',
+  'sms_messages',
 ] as const;
 
 export type TenantTable = (typeof TENANT_TABLES)[number];

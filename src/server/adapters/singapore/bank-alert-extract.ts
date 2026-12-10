@@ -81,6 +81,13 @@ export function hintForDomain(domain: string): BankAlertHint | null {
   ) ?? null;
 }
 
+/** Bank hint for an SMS sender ID such as "DBS" or "OCBC". Phone numbers never match. */
+export function hintForSmsSender(sender: string): BankAlertHint | null {
+  const normalized = sender.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!normalized || /^\d+$/.test(normalized)) return null;
+  return BANK_ALERT_HINTS.find((hint) => hint.smsSender?.test(normalized)) ?? null;
+}
+
 function isBalanceContext(text: string, index: number): boolean {
   return BALANCE_NEAR.test(text.slice(Math.max(0, index - 48), index + 48));
 }
@@ -278,13 +285,17 @@ function inferDirection(text: string, amountIndex: number): { credit: boolean; e
   return { credit: false, explicit: false };
 }
 
-export function extractBankAlert(raw: string): BankAlertExtraction {
+export function extractBankAlert(
+  raw: string,
+  options: { hint?: BankAlertHint | null } = {},
+): BankAlertExtraction {
   const from = extractHeader(raw, 'From');
   const subject = extractHeader(raw, 'Subject');
   const body = extractBody(raw);
   const text = `${from}\n${subject}\n${body}`;
   const domain = senderDomain(from);
-  const hint = hintForDomain(domain);
+  // A caller that knows the sender another way (an SMS sender ID) passes the hint in.
+  const hint = options.hint !== undefined ? options.hint : hintForDomain(domain);
   const amount = extractAmount(text);
   const last4 = extractLast4(text);
   const merchantText = extractMerchant(text, body);

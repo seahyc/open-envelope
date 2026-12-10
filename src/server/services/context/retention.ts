@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 export const LOCATION_POINT_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 export const INBOUND_MAIL_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const HOOK_EVENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const SMS_MESSAGE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 export function purgeOldLocationPoints(db: Database.Database, now = Date.now()): number {
   const cutoff = now - LOCATION_POINT_TTL_MS;
@@ -40,5 +41,12 @@ export function purgeOldInboundMail(
 export function purgeOldHookEvents(db: Database.Database, now = Date.now()): number {
   const cutoff = now - HOOK_EVENT_TTL_MS;
   const result = db.prepare('DELETE FROM ingest_hook_events WHERE received_at < ?').run(cutoff);
+  return result.changes;
+}
+
+/** Raw SMS text is kept 90 days. Observations made from alerts stay with the ledger. */
+export function purgeOldSmsMessages(db: Database.Database, now = Date.now()): number {
+  const cutoff = now - SMS_MESSAGE_TTL_MS;
+  const result = db.prepare('DELETE FROM sms_messages WHERE received_at < ?').run(cutoff);
   return result.changes;
 }

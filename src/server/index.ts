@@ -28,7 +28,7 @@ import { LocationIngestService } from './services/context/location-ingest.js';
 import { CalendarPollService } from './services/context/calendar-poll.js';
 import { MailPollService, imapConnector, loadMailPollConfig } from './services/context/mail-poll.js';
 import { parseReceiptEmail } from './services/context/order-parsers.js';
-import { purgeOldInboundMail, purgeOldHookEvents, purgeOldLocationPoints } from './services/context/retention.js';
+import { purgeOldInboundMail, purgeOldHookEvents, purgeOldLocationPoints, purgeOldSmsMessages } from './services/context/retention.js';
 import { PushService, webPushEnabled } from './services/push-service.js';
 import { authorizeEmailIngest } from './lib/email-hmac.js';
 import { parseGmailForwardingVerify } from './services/context/gmail-verify.js';
@@ -38,6 +38,8 @@ import { registerConnectionRoutes, registerOrdersIngestRoute } from './routes/co
 import { registerHookIngestRoute, registerWebhookConnectionRoutes } from './routes/hooks.js';
 import { HooksService } from './services/context/hooks-service.js';
 import { registerLocationIngestRoute } from './routes/location.js';
+import { registerSmsRoutes } from './routes/sms.js';
+import { SmsIngestService } from './services/context/sms-ingest.js';
 import { IngestEventPipeline } from './services/context/ingest-events.js';
 import { OrderSyncStateStore } from './services/context/order-sync-state.js';
 import { OrderSyncTrigger } from './services/context/order-sync-trigger.js';
@@ -145,6 +147,10 @@ const pushService = new PushService(db);
 const connections = new ConnectionsService(db, calendarPoll, locationIngest);
 const hooks = new HooksService(db);
 const ingestEvents = new IngestEventPipeline(db);
+// SMS bank alerts run the same document pipeline as email alerts (no LLM step).
+const smsIngest = new SmsIngestService(db, (documentHash) =>
+  pipelineService.processDocument(documentHash, { skipLlmFallback: true }));
+smsIngest.bootstrapFromEnv();
 locationIngest.bootstrapFromEnv();
 calendarPoll.bootstrapFromEnv();
 
@@ -156,6 +162,7 @@ if (!process.env.VITEST) {
     purgeOldLocationPoints(db);
     purgeOldInboundMail(db, (hash) => documentStore.deleteFile(hash));
     purgeOldHookEvents(db);
+    purgeOldSmsMessages(db);
   }, 15 * 60 * 1000);
 }
 
@@ -294,6 +301,7 @@ app.use('*', async (c, next) => {
     path === '/healthz'
     || path === '/api/ingest/email'
     || path === '/api/ingest/location'
+    || path === '/api/ingest/sms'
     || path === '/api/ingest/orders'
     || path === '/api/ingest/orders/sync-status'
     || path.startsWith('/api/hooks/')
@@ -1018,6 +1026,7 @@ app.get('/api/connections/mail-poll', (c) => {
 });
 registerHookIngestRoute(app, { db, hooks, triangulate });
 registerWebhookConnectionRoutes(app, { db, hooks, triangulate });
+registerSmsRoutes(app, { sms: smsIngest });
 
 registerLocationIngestRoute(app, { locationIngest, triangulate });
 

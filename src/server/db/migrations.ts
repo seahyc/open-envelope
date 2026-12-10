@@ -771,6 +771,56 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    // SMS ingest: a phone forwards matching texts (bank alerts) to POST /api/ingest/sms.
+    // One-time codes are never stored; only a per-feed counter moves.
+    version: 21,
+    name: 'sms_ingest',
+    up: `
+      CREATE TABLE IF NOT EXISTS sms_feeds (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        secret_salt TEXT NOT NULL,
+        secret_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_received_at INTEGER,
+        received_count INTEGER NOT NULL DEFAULT 0,
+        duplicate_count INTEGER NOT NULL DEFAULT 0,
+        otp_dropped_count INTEGER NOT NULL DEFAULT 0,
+        last_otp_dropped_at INTEGER,
+        FOREIGN KEY (member_id) REFERENCES household_members(id),
+        FOREIGN KEY (household_id) REFERENCES households(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_sms_feeds_member
+        ON sms_feeds(household_id, member_id);
+
+      CREATE TABLE IF NOT EXISTS sms_messages (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        feed_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        body TEXT NOT NULL,
+        received_at INTEGER NOT NULL,
+        ingested_at INTEGER NOT NULL,
+        dedupe_key TEXT NOT NULL,
+        status TEXT NOT NULL,
+        parse_method TEXT,
+        parse_confidence REAL,
+        document_hash TEXT,
+        observation_id TEXT,
+        FOREIGN KEY (feed_id) REFERENCES sms_feeds(id),
+        FOREIGN KEY (household_id) REFERENCES households(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_sms_messages_dedupe
+        ON sms_messages(feed_id, dedupe_key, received_at);
+      CREATE INDEX IF NOT EXISTS idx_sms_messages_received
+        ON sms_messages(received_at);
+      CREATE INDEX IF NOT EXISTS idx_sms_messages_household
+        ON sms_messages(household_id, received_at);
+    `,
+  },
 ];
 
 export function runMigrations(

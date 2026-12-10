@@ -1,4 +1,4 @@
-export type ContextFlag = 'location' | 'calendar' | 'orders' | 'triangulate' | 'webhook';
+export type ContextFlag = 'location' | 'calendar' | 'orders' | 'triangulate' | 'webhook' | 'sms';
 
 const ENV_NAMES: Record<ContextFlag, string> = {
   location: 'CONTEXT_LOCATION',
@@ -6,6 +6,7 @@ const ENV_NAMES: Record<ContextFlag, string> = {
   orders: 'CONTEXT_ORDERS',
   triangulate: 'CONTEXT_TRIANGULATE',
   webhook: 'CONTEXT_WEBHOOK',
+  sms: 'CONTEXT_SMS',
 };
 
 export function flagOn(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
@@ -24,5 +25,6 @@ export function contextFlags(env: NodeJS.ProcessEnv = process.env): Record<Conte
     orders: contextFlag('orders', env),
     triangulate: contextFlag('triangulate', env),
     webhook: contextFlag('webhook', env),
+    sms: contextFlag('sms', env),
   };
 }
