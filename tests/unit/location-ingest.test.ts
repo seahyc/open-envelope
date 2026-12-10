@@ -153,7 +153,29 @@ describe('OwnTracks location ingest', () => {
     const auth = { authorization: basic('alex-iphone', SECRET) };
     expect((await service.ingest(auth, body)).status).toBe(202);
     expect((await service.ingest(auth, body)).status).toBe(202);
-    expect((await service.ingest(auth, body)).status).toBe(429);
+    // 503, not 429: OwnTracks iOS deletes a queued point on any 4xx but retries on 5xx.
+    expect((await service.ingest(auth, body)).status).toBe(503);
+  });
+
+  it('allows an offline queue to replay back to back', async () => {
+    const auth = { authorization: basic('alex-iphone', SECRET) };
+    const base = Math.floor(Date.UTC(2026, 9, 14, 12, 0, 0) / 1000);
+    // More than the 60 a minute that used to trip the limit.
+    for (let i = 0; i < 61; i += 1) {
+      const result = await service.ingest(auth, { _type: 'location', lat: 1.36 + i * 0.01, lon: 103.99, tst: base + i * 60 });
+      expect(result.status).toBe(202);
+    }
+    expect(db.prepare('SELECT COUNT(*) as n FROM location_points').get()).toEqual({ n: 61 });
+  });
+
+  it('stores a re-sent point once', async () => {
+    const auth = { authorization: basic('alex-iphone', SECRET) };
+    const tst = Math.floor(Date.UTC(2026, 9, 14, 14, 20, 0) / 1000);
+    const body = { _type: 'location', lat: 1.36, lon: 103.99, tst };
+    expect(await service.ingest(auth, body)).toMatchObject({ status: 202, accepted: 1, duplicates: 0 });
+    expect(await service.ingest(auth, body)).toMatchObject({ status: 202, accepted: 0, duplicates: 1 });
+    expect(await service.ingest(auth, [body, { ...body, tst: tst + 60 }])).toMatchObject({ accepted: 1, duplicates: 1 });
+    expect(db.prepare('SELECT COUNT(*) as n FROM location_points').get()).toEqual({ n: 2 });
   });
 
   it('purges raw points older than 90 days and keeps visits', async () => {

@@ -7,6 +7,21 @@ export interface OwnTracksLocation {
   acc?: number;
   tid?: string;
   _type?: string;
+  /** Other small fields the apps send (battery, speed, trigger, ...), kept as received. */
+  extra?: Record<string, number | string>;
+}
+
+/** Optional fields of `_type: location` worth keeping (OwnTracks Booklet, JSON page). */
+const EXTRA_NUMBER_FIELDS = ['alt', 'vel', 'cog', 'batt', 'bs', 'm'] as const;
+const EXTRA_STRING_FIELDS = ['t', 'conn'] as const;
+
+function numeric(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 export function parseOwnTracksBody(body: unknown): OwnTracksLocation[] {
@@ -17,17 +32,29 @@ export function parseOwnTracksBody(body: unknown): OwnTracksLocation[] {
     const row = item as Record<string, unknown>;
     const type = typeof row._type === 'string' ? row._type : 'location';
     if (type !== 'location') continue;
-    const lat = Number(row.lat);
-    const lon = Number(row.lon ?? row.lng);
-    const tst = Number(row.tst);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(tst)) continue;
+    const lat = numeric(row.lat);
+    const lon = numeric(row.lon ?? row.lng);
+    const tst = numeric(row.tst);
+    // A missing or null coordinate must not turn into 0,0.
+    if (lat == null || lon == null || tst == null) continue;
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180 || tst <= 0) continue;
+    const extra: Record<string, number | string> = {};
+    for (const key of EXTRA_NUMBER_FIELDS) {
+      const value = numeric(row[key]);
+      if (value != null) extra[key] = value;
+    }
+    for (const key of EXTRA_STRING_FIELDS) {
+      const value = row[key];
+      if (typeof value === 'string' && value.length <= 8) extra[key] = value;
+    }
     out.push({
       lat,
       lon,
       tst,
-      acc: Number.isFinite(Number(row.acc)) ? Number(row.acc) : undefined,
-      tid: typeof row.tid === 'string' ? row.tid : undefined,
+      acc: numeric(row.acc) ?? undefined,
+      tid: typeof row.tid === 'string' ? row.tid.slice(0, 16) : undefined,
       _type: 'location',
+      extra: Object.keys(extra).length > 0 ? extra : undefined,
     });
   }
   return out;

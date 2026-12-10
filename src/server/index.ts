@@ -37,6 +37,7 @@ import { ConnectionsService } from './services/context/connections-service.js';
 import { registerConnectionRoutes, registerOrdersIngestRoute } from './routes/connections.js';
 import { registerHookIngestRoute, registerWebhookConnectionRoutes } from './routes/hooks.js';
 import { HooksService } from './services/context/hooks-service.js';
+import { registerLocationIngestRoute } from './routes/location.js';
 import { IngestEventPipeline } from './services/context/ingest-events.js';
 import { OrderSyncStateStore } from './services/context/order-sync-state.js';
 import { OrderSyncTrigger } from './services/context/order-sync-trigger.js';
@@ -1018,32 +1019,7 @@ app.get('/api/connections/mail-poll', (c) => {
 registerHookIngestRoute(app, { db, hooks, triangulate });
 registerWebhookConnectionRoutes(app, { db, hooks, triangulate });
 
-app.post('/api/ingest/location', async (c) => {
-  let body: unknown = null;
-  try {
-    body = await c.req.json();
-  } catch {
-    try {
-      const text = await c.req.text();
-      body = text ? JSON.parse(text) as unknown : null;
-    } catch {
-      body = null;
-    }
-  }
-  const result = await locationIngest.ingest(
-    { authorization: c.req.header('Authorization') },
-    body,
-  );
-  if (result.status === 401 || result.status === 404 || result.status === 429) {
-    return new Response(null, { status: result.status });
-  }
-  if ((result.accepted ?? 0) > 0) {
-    await runWithHouseholdAsync(result.householdId || 'hh-none', async () => {
-      triangulate.forRecentTransactions();
-    });
-  }
-  return c.json({ accepted: result.accepted ?? 0 }, 202);
-});
+registerLocationIngestRoute(app, { locationIngest, triangulate });
 
 app.post('/api/context/links/:id/confirm', async (c) => {
   const body = await c.req.json().catch(() => ({})) as { split?: boolean };
