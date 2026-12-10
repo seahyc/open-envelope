@@ -69,7 +69,7 @@ export class SmsIngestService {
   rateLimitMax = SMS_RATE_MAX;
   private hits = new Map<string, number[]>();
   private authFailures = new Map<string, number[]>();
-  /** SHA-256 of the last token that passed scrypt, so repeat posts skip the slow check. */
+  /** SHA-256 of each feed's real token, so its posts skip the slow check. */
   private verified = new Map<string, Buffer>();
   /** Feeds provisioned in this process. A feed dropped from SMS_FEEDS stops working on restart. */
   private active = new Set<string>();
@@ -120,7 +120,9 @@ export class SmsIngestService {
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(feedId, householdId, memberId, hashed.salt, hashed.hash, this.now());
     }
-    this.verified.delete(feedId);
+    // The secret is in hand here, so remember the real token's digest now. The real phone then
+    // never depends on the slow check, and wrong guesses cannot lock it out after a restart.
+    this.verified.set(feedId, crypto.createHash('sha256').update(`sms.${feedId}.${secret}`).digest());
     this.active.add(feedId);
   }
 

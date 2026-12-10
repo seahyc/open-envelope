@@ -91,6 +91,14 @@ describe('SMS ingest', () => {
       expect((await post({ sender: 'Alex', body: 'second' })).status).toBe(200);
     });
 
+    it('accepts the real token straight after a restart even when wrong secrets came first', async () => {
+      for (let i = 0; i < 25; i += 1) {
+        const guess = { authorization: `Bearer sms.${FEED}.wrong-secret-number-${String(i).padStart(4, '0')}` };
+        expect((await post({ sender: 'Alex', body: 'guess' }, guess)).status).toBe(401);
+      }
+      expect((await post({ sender: 'Alex', body: 'first' })).status).toBe(200);
+    });
+
     it('stops accepting the old secret once the feed secret changes', async () => {
       expect((await post({ sender: 'Alex', body: 'before' })).status).toBe(200);
       service.upsertFeed(FEED, 'mem-alex', 'test-only-rotated-feed-secret');
