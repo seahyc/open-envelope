@@ -88,6 +88,11 @@ export function hintForSmsSender(sender: string): BankAlertHint | null {
   return BANK_ALERT_HINTS.find((hint) => hint.smsSender?.test(normalized)) ?? null;
 }
 
+/** Bank hint from a bank name in the SMS text, for a message that arrived with no sender. */
+export function hintForSmsBody(body: string): BankAlertHint | null {
+  return BANK_ALERT_HINTS.find((hint) => hint.smsBody?.test(body)) ?? null;
+}
+
 function isBalanceContext(text: string, index: number): boolean {
   return BALANCE_NEAR.test(text.slice(Math.max(0, index - 48), index + 48));
 }

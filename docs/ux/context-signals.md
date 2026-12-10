@@ -652,7 +652,7 @@ Some banks only send transaction alerts by SMS. iOS apps cannot read SMS, but a 
 
 | Field | Rule |
 | --- | --- |
-| `sender` (or `from`) | Required. Trimmed to 128 characters |
+| `sender` (or `from`) | Wanted, but may be empty (a phone automation cannot always read a bank's sender name). Trimmed to 128 characters |
 | `body` (or `text`, `message`, `content`) | Required. At most 4000 characters |
 | `received_at` | Optional. ISO 8601 or Unix epoch, at most two days old and not in the future (five minutes of clock drift allowed). Anything else is ignored and the server's receive time is used, so a Shortcut can leave it out |
 
@@ -668,7 +668,7 @@ Some banks only send transaction alerts by SMS. iOS apps cannot read SMS, but a 
 | Missing, wrong or unknown token | `401` empty |
 | Request over 16 KiB, or text over 4000 characters | `413` empty |
 | More than 30 posts / minute / feed | `429` empty |
-| Not JSON, or no sender or text | `400` |
+| Not JSON, or no text | `400` |
 
 Wrong secrets for a known feed are checked at most 10 times a minute; further tries are refused without the slow hash, and the real token keeps working.
 
@@ -681,7 +681,7 @@ Checked before anything is stored: a code word (OTP, verification code, passcode
 ### 19.4 What happens to a stored message
 
 1. Every stored message is a row in `sms_messages` with its raw text (90 days).
-2. If the sender is a bank we know (`BANK_ALERT_HINTS`: DBS/POSB, OCBC, UOB, Citi, HSBC, Standard Chartered, Maybank, Trust, GXS, Amex), the text is not marked `<ADV>`, and the email alert extractor reads a complete alert from it (amount, merchant, card or account ending, confidence at least 0.6), it becomes a provisional observation (`adapter_name = sms-alert`, `is_statement = 0`) and runs the same pipeline as an email alert: a `pending` transaction, or a merge into the row that already exists. The statement is still the source of truth.
+2. If the sender is a bank we know (`BANK_ALERT_HINTS`: DBS/POSB, OCBC, UOB, Citi, HSBC, Standard Chartered, Maybank, Trust, GXS, Amex; with no sender at all, a bank named in the text counts; a phone number or any other sender never does), the text is not marked `<ADV>`, and the email alert extractor reads a complete alert from it (amount, merchant, card or account ending, confidence at least 0.6), it becomes a provisional observation (`adapter_name = sms-alert`, `is_statement = 0`) and runs the same pipeline as an email alert: a `pending` transaction, or a merge into the row that already exists. The statement is still the source of truth.
 3. Anything else stays a **raw context signal**: stored, counted, and not yet read by any matcher. There is no LLM step on this path.
 
 A bank that sends both an email and an SMS for one charge would otherwise make two `pending` rows. The matcher treats an email alert and an SMS alert on the same account, for the same amount and sign, within 15 minutes of each other, as one charge (the merchant wording differs between channels, so it is not compared). Two alerts on the same channel are still two charges.
@@ -691,13 +691,13 @@ The SMS formats are modelled on the email alert wording and on synthetic samples
 ### 19.5 iOS Shortcut
 
 1. Shortcuts → **Automation** → **+** → **Message**.
-2. **Message Contains**: a word every alert has (for example `SGD`), or pick the **Sender**. Choose **Run Immediately**. Next.
+2. **Message Contains**: a word every alert has (for example `SGD`). Leave **Sender** alone: it only takes contacts and phone numbers, not a bank's sender name. Choose **Run Immediately**. Next.
 3. **New Blank Automation** → add **Get Contents of URL**.
 4. URL: `https://<host>/api/ingest/sms`. Method: **POST**.
 5. Headers: `Authorization` = `Bearer sms.<feedId>.<secret>`.
 6. Request Body: **JSON**. Add `sender` = Shortcut Input → **Sender**, and `body` = Shortcut Input → **Content**. Done.
 
-One automation takes one phrase or one sender, so make one automation per phrase or per sender.
+One automation takes one phrase, so make one automation per phrase. Needs iOS 17 or later for **Run Immediately** on the Message trigger.
 
 ### 19.6 Tests
 

@@ -109,8 +109,7 @@ describe('SMS ingest', () => {
       expect((await service.ingest(AUTH, Buffer.from('sender=Alex&body=hi'))).status).toBe(400);
       expect((await service.ingest(AUTH, Buffer.from('[]'))).status).toBe(400);
       expect((await post({ sender: 'Alex' })).status).toBe(400);
-      expect((await post({ body: 'hello' })).status).toBe(400);
-      expect((await post({ sender: '   ', body: 'hello' })).status).toBe(400);
+      expect((await post({ sender: 'Alex', body: '   ' })).status).toBe(400);
     });
 
     it('rate-limits a feed with 429', async () => {
@@ -264,6 +263,35 @@ describe('SMS ingest', () => {
     it('drops the card wording that SMS puts after the merchant', async () => {
       await post({ sender: 'TrustBank', body: 'You spent SGD 8.50 at FOOD COURT with your Trust card ending 2345.' });
       expect(db.prepare('SELECT merchant_text FROM observations').get()).toEqual({ merchant_text: 'FOOD COURT' });
+    });
+
+    it('stores a message that arrives with no sender', async () => {
+      // A phone automation cannot always read a bank's sender name.
+      expect((await post({ body: 'Dinner at 7?' })).body).toMatchObject({ stored: true, kind: 'raw' });
+      expect((await post({ sender: '   ', body: 'See you there' })).body).toMatchObject({ stored: true, kind: 'raw' });
+      expect(db.prepare('SELECT sender, body FROM sms_messages ORDER BY ingested_at, body').all()).toEqual([
+        { sender: '', body: 'Dinner at 7?' },
+        { sender: '', body: 'See you there' },
+      ]);
+    });
+
+    it('reads the bank from the text only when there is no sender at all', async () => {
+      const text = 'Your DBS/POSB card ending 2345 was used for SGD 45.67 at COFFEE SHOP on 11 Dec 16:52 (SGT).';
+      // A phone number that quotes a bank's wording is not that bank.
+      expect((await post({ sender: '+6591234567', body: text })).body).toMatchObject({ stored: true, kind: 'raw' });
+      expect(count('observations')).toBe(0);
+
+      clock += 5 * 60_000;
+      expect((await post({ sender: '', body: text })).body).toMatchObject({ stored: true, kind: 'alert' });
+      expect(db.prepare('SELECT account_hint, amount_cents, merchant_text, adapter_name FROM observations').all()).toEqual([
+        { account_hint: 'card-2345', amount_cents: -4567, merchant_text: 'COFFEE SHOP', adapter_name: 'sms-alert' },
+      ]);
+
+      // No sender and no bank named: stays raw.
+      clock += 5 * 60_000;
+      expect((await post({ body: 'Card ending 2345 was charged SGD 9.90 at BOOK STORE on 11 Dec 16:52 (SGT).' })).body)
+        .toMatchObject({ stored: true, kind: 'raw' });
+      expect(count('observations')).toBe(1);
     });
 
     it('keeps texts that do not match the alert format as raw rows', async () => {

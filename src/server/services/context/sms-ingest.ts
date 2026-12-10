@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import {
   extractBankAlert,
   extractionToObservation,
+  hintForSmsBody,
   hintForSmsSender,
 } from '../../adapters/singapore/bank-alert-extract.js';
 import { contextFlag } from '../../lib/context-flags.js';
@@ -142,8 +143,9 @@ export class SmsIngestService {
     const fields = payload as Record<string, unknown>;
     const sender = cleanSender(firstString(fields.sender, fields.from));
     const body = cleanBody(firstString(fields.body, fields.text, fields.message, fields.content));
-    if (!sender || !body) {
-      return { status: 400, body: { error: 'sender and body are required' } };
+    // The sender may be empty: a phone automation cannot always read a bank's sender name.
+    if (!body) {
+      return { status: 400, body: { error: 'body is required' } };
     }
     if (body.length > SMS_BODY_MAX_CHARS) return { status: 413, body: null };
 
@@ -229,11 +231,13 @@ export class SmsIngestService {
     feed: FeedRow,
     message: { id: string; sender: string; body: string; receivedAt: number },
   ): Promise<SmsKind> {
-    const hint = hintForSmsSender(message.sender);
+    // With no sender at all, a bank named in the text will do. A sender that is present but
+    // not a known bank (a phone number, another name) is never treated as one.
+    const hint = message.sender ? hintForSmsSender(message.sender) : hintForSmsBody(message.body);
     if (!hint || /<adv>/i.test(message.body)) return 'raw';
 
     // The extractor reads RFC822-shaped text; a sender line and a date line are enough.
-    const text = `From: ${message.sender}\nDate: ${new Date(message.receivedAt).toUTCString()}\n\n${message.body}`;
+    const text = `From: ${message.sender || 'unknown'}\nDate: ${new Date(message.receivedAt).toUTCString()}\n\n${message.body}`;
     const extracted = extractBankAlert(text, { hint });
     this.db.prepare(
       'UPDATE sms_messages SET parse_method = ?, parse_confidence = ? WHERE id = ?',
