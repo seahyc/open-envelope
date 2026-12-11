@@ -22,13 +22,17 @@ import { haversineMeters } from '../context/place-visits.js';
  * - `presence`: home / away / travelling / unknown, and how old that is. No coordinates.
  * - `location`: the last point (coordinates, battery, motion) and recent place visits.
  * - `finance`: recent transactions, envelopes and a month's budget.
+ * - `shared-finance`: only the household's shared money, as `AGENT_SHARED_FINANCE` defines it (see
+ *   `parseSharedRules`): transactions on shared accounts, in shared categories or envelopes, or to and from
+ *   named people, and only the shared envelopes. Empty rules (the default) share nothing. For an assistant
+ *   that answers someone the owner shares a household with, never his own accounts or spending.
  * - `events`: the change feed (arrivals, departures, sampled points, answered questions, logged
  *   training) for a durable log such as Switchboard. Carries coordinates, so it implies `location`.
  * - `fitness`: training sets, workouts, body metrics, the athlete profile and plan
  *   (fitness-service.ts). `fitness-write` also writes them. The only scope that writes.
  */
 
-export const AGENT_SCOPES = ['presence', 'location', 'finance', 'events', 'fitness', 'fitness-write'] as const;
+export const AGENT_SCOPES = ['presence', 'location', 'finance', 'shared-finance', 'events', 'fitness', 'fitness-write'] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 
 const AGENT_NAME = /^[a-z][a-z0-9-]{0,23}$/;
@@ -45,6 +49,64 @@ export const PRESENCE_MAX_AGE_MS = 24 * 3_600_000;
 /** The feed keeps the first point of each window, plus every arrival, departure and motion change. */
 export const POINT_SAMPLE_MS = 15 * 60_000;
 export const EVENTS_PAGE_MAX = 500;
+
+/**
+ * What counts as shared money (`AGENT_SHARED_FINANCE`), comma-separated rules, decided by the owner, never per
+ * transaction:
+ * - `account:<name>`: every transaction on that account (a joint account or card), by account name or alias;
+ * - `category:<prefix>`: every transaction whose category is the prefix or under it (`expenses.housing`);
+ * - `envelope-owner:<owner>`: every transaction in an envelope with that owner (`shared`), and those envelopes;
+ * - `counterparty:<word>`: transfers whose merchant text names that person (transfers between the couple).
+ */
+export interface SharedRules {
+  accounts: string[];
+  categories: string[];
+  envelopeOwners: string[];
+  counterparties: string[];
+}
+
+export function parseSharedRules(raw: string | undefined): SharedRules {
+  const rules: SharedRules = { accounts: [], categories: [], envelopeOwners: [], counterparties: [] };
+  for (const part of (raw || '').split(',').map((item) => item.trim()).filter(Boolean)) {
+    const at = part.indexOf(':');
+    const kind = at > 0 ? part.slice(0, at) : '';
+    const value = at > 0 ? part.slice(at + 1).trim() : '';
+    if (!value) {
+      logger.warn('Shared finance rule skipped: expected kind:value', { rule: part });
+      continue;
+    }
+    if (kind === 'account') rules.accounts.push(value.toLowerCase());
+    else if (kind === 'category') rules.categories.push(value.toLowerCase());
+    else if (kind === 'envelope-owner') rules.envelopeOwners.push(value.toLowerCase());
+    else if (kind === 'counterparty') rules.counterparties.push(value.toLowerCase());
+    else logger.warn('Shared finance rule skipped: unknown kind', { rule: part });
+  }
+  return rules;
+}
+
+/** The SQL condition (and its arguments) for a shared transaction `t` with account `a` and envelope `e`. */
+function sharedSql(rules: SharedRules): { sql: string; args: string[] } {
+  const conds: string[] = [];
+  const args: string[] = [];
+  for (const name of rules.accounts) {
+    // Aliases are a JSON array of strings; match one exactly.
+    conds.push("(lower(a.name) = ? OR EXISTS (SELECT 1 FROM json_each(a.aliases) j WHERE lower(j.value) = ?))");
+    args.push(name, name);
+  }
+  for (const prefix of rules.categories) {
+    conds.push("(lower(t.category) = ? OR substr(lower(t.category), 1, ?) = ?)");
+    args.push(prefix, String(prefix.length + 1), `${prefix}.`);
+  }
+  for (const owner of rules.envelopeOwners) {
+    conds.push('lower(e.owner) = ?');
+    args.push(owner);
+  }
+  for (const word of rules.counterparties) {
+    conds.push("(t.category = 'transfer' OR t.category IS NULL OR t.category = '') AND instr(lower(t.merchant_text), ?) > 0");
+    args.push(word);
+  }
+  return conds.length ? { sql: `(${conds.join(' OR ')})`, args } : { sql: '0', args: [] };
+}
 
 export interface ReadAgent {
   name: string;
@@ -122,6 +184,7 @@ export function decodeCursor(raw: string | undefined): { at: number; kind: numbe
 export class AgentReadService {
   private agents = new Map<string, { agent: Omit<ReadAgent, 'householdId'>; digest: Buffer }>();
   private failures: number[] = [];
+  private shared: SharedRules = parseSharedRules('');
 
   constructor(
     private db: Database.Database,
@@ -136,7 +199,13 @@ export class AgentReadService {
     return { lat, lng };
   }
 
+  /** What `shared-finance` reads (`AGENT_SHARED_FINANCE`, see `parseSharedRules`). */
+  setSharedRules(rules: SharedRules): void {
+    this.shared = rules;
+  }
+
   bootstrapFromEnv(env: NodeJS.ProcessEnv = process.env): void {
+    this.shared = parseSharedRules(env.AGENT_SHARED_FINANCE);
     for (const part of (env.AGENT_READ_TOKENS || '').split(',').map((item) => item.trim()).filter(Boolean)) {
       const [name, memberSlug, scopeList, hash, askerList, ...extra] = part.split(':');
       if (!name || !memberSlug || !scopeList || !hash || !AGENT_NAME.test(name) || !/^[0-9a-f]{64}$/.test(hash)
@@ -287,22 +356,26 @@ export class AgentReadService {
   }
 
   transactions(agent: ReadAgent, query: { days?: string; limit?: string }): ReadResult {
-    if (!agent.scopes.has('finance')) return { status: 403, body: { error: 'scope' } };
+    const all = agent.scopes.has('finance');
+    if (!all && !agent.scopes.has('shared-finance')) return { status: 403, body: { error: 'scope' } };
     const days = clampInt(query.days, 7, 1, 366);
     const limit = clampInt(query.limit, 50, 1, 500);
+    // Shared only: the owner's rules decide, per account, category, envelope or counterparty; no rule, nothing.
+    const only = all ? { sql: '1', args: [] as string[] } : sharedSql(this.shared);
     const rows = this.db.prepare(`
       SELECT t.id, t.timestamp, t.amount_cents, t.currency, t.fx_amount_cents, t.fx_currency,
              t.merchant_text, t.normalized_merchant, t.state, t.category, a.name AS account, e.name AS envelope
       FROM transactions t
       LEFT JOIN accounts a ON a.id = t.account_id
       LEFT JOIN envelopes e ON e.id = t.envelope_id
-      WHERE t.household_id = ? AND t.timestamp >= ?
+      WHERE t.household_id = ? AND t.timestamp >= ? AND ${only.sql}
       ORDER BY t.timestamp DESC LIMIT ?
-    `).all(agent.householdId, this.now() - days * 86_400_000, limit) as Array<Record<string, unknown>>;
+    `).all(agent.householdId, this.now() - days * 86_400_000, ...only.args, limit) as Array<Record<string, unknown>>;
     return {
       status: 200,
       body: {
         days,
+        ...(all ? {} : { shared: true }),
         transactions: rows.map((r) => ({
           id: r.id,
           at: r.timestamp,
@@ -321,10 +394,14 @@ export class AgentReadService {
   }
 
   envelopes(agent: ReadAgent): ReadResult {
-    if (!agent.scopes.has('finance')) return { status: 403, body: { error: 'scope' } };
+    const all = agent.scopes.has('finance');
+    if (!all && !agent.scopes.has('shared-finance')) return { status: 403, body: { error: 'scope' } };
+    const owners = all ? [] : this.shared.envelopeOwners;
+    if (!all && owners.length === 0) return { status: 200, body: { envelopes: [], shared: true } };
+    const filter = all ? '' : ` AND lower(owner) IN (${owners.map(() => '?').join(',')})`;
     const rows = this.db.prepare(
-      'SELECT id, name, owner, monthly_target_cents FROM envelopes WHERE household_id = ? ORDER BY name',
-    ).all(agent.householdId) as Array<{ id: string; name: string; owner: string | null; monthly_target_cents: number | null }>;
+      `SELECT id, name, owner, monthly_target_cents FROM envelopes WHERE household_id = ?${filter} ORDER BY name`,
+    ).all(agent.householdId, ...owners) as Array<{ id: string; name: string; owner: string | null; monthly_target_cents: number | null }>;
     return {
       status: 200,
       body: { envelopes: rows.map((r) => ({ id: r.id, name: r.name, owner: r.owner, monthlyTargetCents: r.monthly_target_cents })) },

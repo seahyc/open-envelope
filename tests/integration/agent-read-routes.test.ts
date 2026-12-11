@@ -141,6 +141,39 @@ describe('read-only assistant routes', () => {
     expect((await get('/api/agent/events?after=garbage', MAMBA_TOKEN)).status).toBe(400);
   });
 
+  it('shared-finance reads only what the shared rules name, and nothing without rules', async () => {
+    const SPOUSE = `oer.spouse.${'s'.repeat(43)}`;
+    const add = (rules: string | undefined) => {
+      const service = new AgentReadService(db, () => now, HOME);
+      service.bootstrapFromEnv({ AGENT_READ_TOKENS: `spouse:alex:presence+shared-finance:${sha(SPOUSE)}`, AGENT_SHARED_FINANCE: rules });
+      app = new Hono();
+      registerAgentReadRoutes(app, { agentRead: service });
+    };
+    db.prepare("INSERT INTO accounts (id, name, aliases, account_group, created_at, household_id) VALUES ('own', 'MyCard', '[\"card-1\"]', 'credit', ?, 'hh-1')").run(START);
+    db.prepare("INSERT INTO accounts (id, name, aliases, account_group, created_at, household_id) VALUES ('joint', 'JointSave', '[\"511-000\"]', 'budget', ?, 'hh-1')").run(START);
+    db.prepare("INSERT INTO envelopes (id, household_id, name, owner, monthly_target_cents, color, created_at) VALUES ('g', 'hh-1', 'Groceries', 'shared', 1, '#000', ?)").run(START);
+    db.prepare("INSERT INTO envelopes (id, household_id, name, owner, monthly_target_cents, color, created_at) VALUES ('p', 'hh-1', 'Mine', 'alex', 1, '#000', ?)").run(START);
+    const tx = db.prepare(`INSERT INTO transactions (id, household_id, account_id, amount_cents, currency, timestamp, merchant_text, state, category, envelope_id, observation_ids, created_at, updated_at)
+      VALUES (?, 'hh-1', ?, -100, 'SGD', ?, ?, 'posted', ?, ?, '[]', ?, ?)`);
+    tx.run('t-own', 'own', START - MIN, 'GRAB RIDE', 'expenses.transport', null, START, START);
+    tx.run('t-joint', 'joint', START - 2 * MIN, 'GIRO', null, null, START, START);
+    tx.run('t-house', 'own', START - 3 * MIN, 'NITORI', 'expenses.personal-expenses.housing', null, START, START);
+    tx.run('t-housing2', 'own', START - 4 * MIN, 'NOT HOUSING', 'expenses.personal-expenses.housing-other', null, START, START);
+    tx.run('t-groc', 'own', START - 5 * MIN, 'FAIRPRICE', 'expenses.food', 'g', START, START);
+    tx.run('t-pay', 'own', START - 6 * MIN, 'PayNow to Sopisa OTHR-aircon', '', null, START, START);
+    tx.run('t-pay2', 'own', START - 7 * MIN, 'PayNow to Sopisa lunch', 'expenses.food', null, START, START);
+    const ids = async () => (await (await get('/api/agent/transactions?days=7', SPOUSE)).json()).transactions.map((t: { id: string }) => t.id).sort();
+
+    add(undefined);
+    expect(await ids()).toEqual([]);
+    expect((await (await get('/api/agent/envelopes', SPOUSE)).json()).envelopes).toEqual([]);
+
+    add('account:511-000, category:expenses.personal-expenses.housing, envelope-owner:shared, counterparty:sopisa, bogus:x, account:');
+    expect(await ids()).toEqual(['t-groc', 't-house', 't-joint', 't-pay']);
+    expect((await (await get('/api/agent/envelopes', SPOUSE)).json()).envelopes.map((e: { name: string }) => e.name)).toEqual(['Groceries']);
+    expect((await get('/api/agent/location', SPOUSE)).status).toBe(403);
+  });
+
   it('feeds only answers to questions from the phone agents the token lists', async () => {
     const prompt = db.prepare(`INSERT INTO phone_prompts (id, household_id, member_id, device_id, agent, body, options_json, status, created_at, expires_at, updated_at, answered_at, answer_kind, answer_text)
       VALUES (?, 'hh-1', 'alex', 'yc-iphone', ?, ?, '[]', 'answered', ?, ?, ?, ?, 'text', ?)`);
@@ -155,3 +188,4 @@ describe('read-only assistant routes', () => {
     expect(await answersFor(LEGACY_TOKEN)).toEqual([]);
   });
 });
+
