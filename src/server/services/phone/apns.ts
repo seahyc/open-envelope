@@ -148,6 +148,8 @@ export function createApnsTransport(
         } catch {
           reason = undefined;
         }
+        // Sign a fresh token on the next push instead of failing until the refresh interval.
+        if (reason === 'ExpiredProviderToken' || reason === 'InvalidProviderToken') jwt = null;
         done({ ok: false, status, reason });
       });
       stream.on('error', (error) => done({ ok: false, status: 0, reason: error.message }));

@@ -13,6 +13,7 @@ interface VisitPoint {
   lng: number;
   recorded_at: number;
   arrival: boolean;
+  departure: boolean;
 }
 
 /** The phone app's `vis` field on a point taken from an iOS visit event: `arr` or `dep`. */
@@ -51,15 +52,15 @@ export async function derivePlaceVisits(
     WHERE member_id = ?
     ORDER BY recorded_at ASC
   `).all(memberId) as Array<{ lat: number; lng: number; recorded_at: number; raw_json: string | null }>;
-  const points: VisitPoint[] = rows.map((row) => ({
-    lat: row.lat,
-    lng: row.lng,
-    recorded_at: row.recorded_at,
-    arrival: visitMarker(row.raw_json) === 'arr',
-  }));
+  const points: VisitPoint[] = rows.map((row) => {
+    const marker = visitMarker(row.raw_json);
+    return { lat: row.lat, lng: row.lng, recorded_at: row.recorded_at, arrival: marker === 'arr', departure: marker === 'dep' };
+  });
 
   let created = 0;
   let cluster: VisitPoint[] = [];
+  /** The cluster holds an iOS visit arrival with no departure after it. */
+  let openArrival = false;
 
   async function flush() {
     if (cluster.length === 0) return;
@@ -108,19 +109,24 @@ export async function derivePlaceVisits(
   for (const point of points) {
     if (cluster.length === 0) {
       cluster.push(point);
+      openArrival = point.arrival;
       continue;
     }
     const anchor = cluster[0]!;
     const prev = cluster[cluster.length - 1]!;
     const near = haversineMeters(anchor, point) <= CLUSTER_METERS;
-    // A phone that reported an iOS visit arrival sends nothing more until it leaves, so the
-    // gap after an arrival is the stay itself, not missing data.
-    const recent = point.recorded_at - prev.recorded_at <= MAX_GAP_MS || prev.arrival;
+    // After an iOS visit arrival the phone reports little or nothing until it leaves, so until
+    // a departure the gaps are the stay itself, not missing data. Points sent during the stay
+    // (a motion change, say) do not end that.
+    const recent = point.recorded_at - prev.recorded_at <= MAX_GAP_MS || openArrival;
     if (near && recent) {
       cluster.push(point);
+      if (point.arrival) openArrival = true;
+      else if (point.departure) openArrival = false;
     } else {
       await flush();
       cluster = [point];
+      openArrival = point.arrival;
     }
   }
   await flush();

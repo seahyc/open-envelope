@@ -163,20 +163,27 @@ describe('phone app and assistant routes', () => {
     expect((await call('POST', `/api/ingest/phone/prompts/${noText.prompt.id}/answer`, PHONE, { kind: 'option', option: 'nope' })).status).toBe(400);
   });
 
-  it('keeps to the daily budget, counting only delivered questions', async () => {
+  it('keeps to the daily budget, counting every question asked', async () => {
     await register();
     pushReply = { ok: false, status: 500, reason: 'InternalServerError' };
     const failed = await (await ask({ dedupeKey: 'f' })).json() as { prompt: { delivery: string } };
     expect(failed.prompt.delivery).toBe('failed:InternalServerError');
     pushReply = { ok: true, status: 200 };
+    // The failed one still sits in the app's list, so it counts.
     expect((await ask({ dedupeKey: '1' })).status).toBe(201);
-    expect((await ask({ dedupeKey: '2' })).status).toBe(201);
-    const over = await ask({ dedupeKey: '3' });
+    const over = await ask({ dedupeKey: '2' });
     expect(over.status).toBe(429);
     expect(await over.json()).toMatchObject({ error: 'budget', sentToday: 2 });
     // Midnight in Singapore resets it.
     now = Date.UTC(2026, 11, 11, 16, 0, 1);
     expect((await ask({ dedupeKey: '4' })).status).toBe(201);
+  });
+
+  it('keeps to the budget when questions arrive at once', async () => {
+    await register();
+    const statuses = await Promise.all(['p1', 'p2', 'p3', 'p4', 'p5'].map(async (key) => (await ask({ dedupeKey: key })).status));
+    expect(statuses.filter((status) => status === 201)).toHaveLength(2);
+    expect(pushes).toHaveLength(2);
   });
 
   it('returns the existing question for a repeated dedupe key without pushing again', async () => {
@@ -198,7 +205,29 @@ describe('phone app and assistant routes', () => {
     // A question with no place of its own uses where the phone is now.
     await call('POST', '/api/ingest/location', PHONE, { _type: 'location', lat: 1.3555, lon: 103.9865, tst: Math.floor(now / 1000) });
     expect((await ask({ dedupeKey: 'z', place: undefined })).status).toBe(409);
-    expect((await ask({ dedupeKey: 'far', place: { lat: 1.29, lng: 103.85 } })).status).toBe(201);
+    // Naming somewhere else does not get a question through the quiet zone he is in.
+    expect((await ask({ dedupeKey: 'far', place: { lat: 1.29, lng: 103.85 } })).status).toBe(409);
+    now += 31 * 60_000;
+    expect((await ask({ dedupeKey: 'far-later', place: { lat: 1.29, lng: 103.85 } })).status).toBe(201);
+  });
+
+  it('signs in before reading a body and caps one sent without a length', async () => {
+    let pulled = 0;
+    const endless = () => new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(4096).fill(0x20));
+        if (pulled > 1000) controller.close();
+      },
+    });
+    const post = (headers: Record<string, string>) => app.request('/api/ingest/phone/agent/prompts', {
+      method: 'POST', headers, body: endless(), duplex: 'half',
+    } as RequestInit);
+    expect((await post({ Authorization: 'Bearer agent.mamba.wrong-secret-wrong-secret' })).status).toBe(401);
+    expect(pulled).toBeLessThanOrEqual(1);
+    pulled = 0;
+    expect((await post(MAMBA)).status).toBe(413);
+    expect(pulled).toBeLessThan(10);
   });
 
   it('records a dismissal and lets the assistant withdraw a question', async () => {
@@ -247,6 +276,20 @@ describe('phone app and assistant routes', () => {
     expect(context.lastVisit).toMatchObject({ placeName: 'Changi Airport T3', arrivedAt: arrived * 1000, leftAt: now });
     expect(context.phone).toMatchObject({ deviceId: 'yc-iphone', push: true, appVersion: '0.1 (1)' });
     expect(context.questions).toEqual({ sentToday: 0, dailyBudget: 2, remaining: 2 });
+  });
+
+  it('keeps a visit whole when the phone reports during the stay', async () => {
+    await register();
+    const arrived = now;
+    const post = (extra: Record<string, unknown>) =>
+      call('POST', '/api/ingest/location', PHONE, { _type: 'location', lat: 1.3554, lon: 103.9864, tst: Math.floor(now / 1000), ...extra });
+    await post({ vis: 'arr' });
+    now += 5 * 60_000;
+    await post({ motion: 'still' });
+    now += 3 * 60 * 60_000;
+    await post({ vis: 'dep' });
+    const context = await (await call('GET', '/api/ingest/phone/agent/context', MAMBA)).json() as Record<string, any>;
+    expect(context.lastVisit).toMatchObject({ arrivedAt: arrived, leftAt: now });
   });
 
   it('rejects malformed questions', async () => {

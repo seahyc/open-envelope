@@ -339,8 +339,11 @@ export class PhoneService {
     const device = this.targetDevice(agent.memberId, parsed.device);
     if (!device) return { status: 409, body: { error: 'no_device', detail: 'The phone app has not registered for push yet' } };
 
-    const place = parsed.place ?? this.currentPlace(agent.memberId, now);
-    if (place && this.isQuiet(agent.memberId, place)) {
+    // Check where the phone is as well as the place the assistant names, so naming somewhere
+    // else cannot get a question through a quiet zone he is standing in.
+    const current = this.currentPlace(agent.memberId, now);
+    const place = parsed.place ?? current;
+    if ([parsed.place, current].some((candidate) => candidate && this.isQuiet(agent.memberId, candidate))) {
       return { status: 409, body: { error: 'quiet_place', detail: 'He asked not to be asked here' } };
     }
     const sentToday = this.sentToday(agent.memberId, now);
@@ -362,7 +365,7 @@ export class PhoneService {
     `).run(
       id, agent.householdId, agent.memberId, device.device_id, agent.name, parsed.title, parsed.body,
       JSON.stringify(parsed.options), parsed.allowText ? 1 : 0, parsed.requireUnlock ? 1 : 0, parsed.priority,
-      parsed.place?.lat ?? null, parsed.place?.lng ?? null, parsed.place?.label ?? null, parsed.dedupeKey,
+      place?.lat ?? null, place?.lng ?? null, parsed.place?.label ?? null, parsed.dedupeKey,
       now, expiresAt, now,
     );
     const row = this.db.prepare('SELECT * FROM phone_prompts WHERE id = ?').get(id) as PromptRow;
@@ -539,13 +542,17 @@ export class PhoneService {
     );
   }
 
-  /** Questions that reached the phone since local midnight. Undelivered ones cost nothing. */
+  /**
+   * Questions asked since local midnight. Every one counts, pushed or not: the app lists open
+   * questions whether or not the push got through, and counting rows (inserted before the push
+   * is awaited) keeps parallel requests from all passing the check.
+   */
   private sentToday(memberId: string, now: number): number {
     const offset = this.tzOffsetMinutes * 60_000;
     const dayStart = Math.floor((now + offset) / 86_400_000) * 86_400_000 - offset;
     const row = this.db.prepare(`
       SELECT COUNT(*) AS n FROM phone_prompts
-      WHERE member_id = ? AND created_at >= ? AND delivery = 'sent'
+      WHERE member_id = ? AND created_at >= ?
     `).get(memberId, dayStart) as { n: number };
     return row.n;
   }

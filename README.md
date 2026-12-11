@@ -426,8 +426,8 @@ With `CONTEXT_PHONE=1` it also takes questions from assistants and sends back th
 
 Guard rails, all on the server:
 
-- **Budget.** At most `PHONE_PROMPT_DAILY_BUDGET` questions (default 4) reach the phone per local day; past it, asking answers `429 {"error":"budget"}`. Questions that failed to deliver do not count.
-- **Never ask here.** That answer saves a 150 m quiet zone around the question's place, or around the phone's position if the question had none. A later question there answers `409 {"error":"quiet_place"}`.
+- **Budget.** At most `PHONE_PROMPT_DAILY_BUDGET` questions (default 4) reach the phone per local day; past it, asking answers `429 {"error":"budget"}`. Every question asked counts, pushed or not, since the app lists open questions either way.
+- **Never ask here.** That answer saves a 150 m quiet zone around the question's place (the one the assistant named, else the phone's position when it was asked), or around the phone's position now if neither was known. A later question answers `409 {"error":"quiet_place"}` if either the place it names or the phone's current position is in a quiet zone.
 - **Dedupe.** The same `dedupeKey` from the same assistant returns the first question and sends nothing.
 - **Encrypted push.** Apple only carries ciphertext: each push is sealed to the phone's public key (ECDH P-256, HKDF-SHA256, AES-256-GCM with the question id bound in). The phone decrypts it in its notification extension. The server keeps only public keys.
 - **Scope.** An assistant reads only its own questions. Questions expire (default 4 hours); a late answer is still recorded.
