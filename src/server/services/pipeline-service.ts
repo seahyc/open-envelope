@@ -60,6 +60,17 @@ function stageMeta(id: string): { name: string; version: string; description: st
 /** A bank can report one charge by email and by SMS; the two alerts land within minutes. */
 export const CROSS_CHANNEL_ALERT_WINDOW_MS = 15 * 60 * 1000;
 
+/**
+ * A merchant's own receipt (a drafted sender parser, adapter "sender:<domain>") for a charge the bank
+ * also reports. It corroborates the bank's line within this window and never creates one by itself:
+ * the bank's alert or statement owns the account, and words the merchant differently.
+ */
+export const RECEIPT_MATCH_WINDOW_MS = 30 * 60 * 1000;
+
+export function isReceiptAdapter(adapterName: string): boolean {
+  return adapterName.startsWith('sender:');
+}
+
 function alertChannel(adapterName: string): 'sms' | 'email' {
   return adapterName.startsWith('sms-') ? 'sms' : 'email';
 }
@@ -501,8 +512,9 @@ export class PipelineService {
         obs.timestamp
       ) as Array<{ id: string; timestamp: number; amount_cents: number; merchant_text: string; observation_ids: string; state: string }>;
 
+    const isReceipt = isReceiptAdapter(adapterName);
     const merchantPrefix = obs.merchant_text.substring(0, 20);
-    const filteredCandidates = candidates.filter(candidate => {
+    const filteredCandidates = isReceipt ? this.receiptCandidates(obs, candidates).slice(0, 1) : candidates.filter(candidate => {
       const existingObsIds = JSON.parse(candidate.observation_ids) as string[];
       let otherChannelAlerts = 0;
       for (const existingObsId of existingObsIds) {
@@ -594,6 +606,11 @@ export class PipelineService {
       return { transactionId: existingTx.id, created: false, merged: false };
     }
 
+    if (isReceipt) {
+      // No bank line for this charge (yet): the receipt waits, and the alert or statement picks it up.
+      return { transactionId: null, created: false, merged: false };
+    }
+
     // Guard: transaction creation requires non-LLM source
     assertNotLLMSourced({ adapterName }, 'transaction INSERT');
     
@@ -617,12 +634,55 @@ export class PipelineService {
         obs.timestamp,
         obs.merchant_text,
         state,
-        JSON.stringify([obs.id]),
+        JSON.stringify([obs.id, ...this.waitingReceipts(obs, accountId)]),
         now,
         now
       );
 
     return { transactionId: txId, created: true, merged: false };
+  }
+
+  /** Bank lines a receipt can corroborate: same amount, minutes apart, not already holding this sender's receipt. */
+  private receiptCandidates<T extends { timestamp: number; amount_cents: number; observation_ids: string }>(
+    obs: { timestamp: number; amount_cents: number; adapter_name: string },
+    candidates: T[],
+  ): T[] {
+    return candidates.filter((candidate) => {
+      if (candidate.amount_cents !== obs.amount_cents) return false;
+      if (Math.abs(candidate.timestamp - obs.timestamp) > RECEIPT_MATCH_WINDOW_MS) return false;
+      const ids = JSON.parse(candidate.observation_ids) as string[];
+      if (ids.length === 0) return false;
+      const placeholders = ids.map(() => '?').join(',');
+      const sameSender = this.db.prepare(
+        `SELECT COUNT(*) AS n FROM observations WHERE id IN (${placeholders}) AND adapter_name = ?`,
+      ).get(...ids, obs.adapter_name) as { n: number };
+      return sameSender.n === 0;
+    });
+  }
+
+  /** Receipts that arrived before the bank's line for the same charge: the nearest one per sender. */
+  private waitingReceipts(
+    obs: { id: string; timestamp: number; amount_cents: number },
+    accountId: string,
+  ): string[] {
+    const rows = this.db.prepare(`
+      SELECT o.id, o.adapter_name, o.account_hint FROM observations o
+      WHERE o.household_id = ? AND o.adapter_name LIKE 'sender:%' AND o.amount_cents = ?
+        AND ABS(o.timestamp - ?) <= ? AND o.id != ?
+        AND NOT EXISTS (
+          SELECT 1 FROM transactions t WHERE t.household_id = o.household_id AND t.observation_ids LIKE '%"' || o.id || '"%'
+        )
+      ORDER BY ABS(o.timestamp - ?) ASC
+    `).all(hh(), obs.amount_cents, obs.timestamp, RECEIPT_MATCH_WINDOW_MS, obs.id, obs.timestamp) as Array<{
+      id: string; adapter_name: string; account_hint: string;
+    }>;
+    const picked = new Map<string, string>();
+    for (const row of rows) {
+      if (picked.has(row.adapter_name)) continue;
+      if (this.resolveAccountForHint(row.account_hint) !== accountId) continue;
+      picked.set(row.adapter_name, row.id);
+    }
+    return [...picked.values()];
   }
 
   private addToReviewQueue(observationId: string, reason: string, detail: string, documentHash?: string): void {

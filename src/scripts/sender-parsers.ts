@@ -10,6 +10,7 @@
  *   sender-parsers draft-file <samples> <out> [--sender s]    draft from an exported file (no DB)
  *   sender-parsers import <drafts>                            verify drafted specs against the queue and activate
  *   sender-parsers rerun [--dry-run]                          run the review queue through active parsers
+ *   sender-parsers rematch                                    match receipts not yet on a transaction again
  *
  * Output never contains amounts: counts, sender keys and field names only.
  */
@@ -138,6 +139,19 @@ async function main(): Promise<void> {
         const pipeline = dryRun ? null : new PipelineService(db, null, loadAccountMappings(), store);
         const counts = await service.rerunQueue(pipeline, { dryRun });
         console.log(JSON.stringify({ household, dryRun, ...counts }, null, 2));
+      } else if (command === 'rematch') {
+        const pipeline = new PipelineService(db, null, loadAccountMappings(), store);
+        const docs = db.prepare(`
+          SELECT DISTINCT o.document_hash FROM observations o
+          WHERE o.household_id = ? AND o.parse_method = 'sender-parser'
+            AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.household_id = o.household_id AND t.observation_ids LIKE '%"' || o.id || '"%')
+        `).all(household) as Array<{ document_hash: string }>;
+        for (const doc of docs) await pipeline.processDocument(doc.document_hash, { skipLlmFallback: true });
+        const attached = db.prepare(`
+          SELECT COUNT(*) AS n FROM observations o WHERE o.household_id = ? AND o.parse_method = 'sender-parser'
+            AND EXISTS (SELECT 1 FROM transactions t WHERE t.household_id = o.household_id AND t.observation_ids LIKE '%"' || o.id || '"%')
+        `).get(household) as { n: number };
+        console.log(JSON.stringify({ household, documents: docs.length, receiptsOnTransactions: attached.n }));
       } else {
         throw new Error(`unknown command ${command ?? ''}`);
       }
