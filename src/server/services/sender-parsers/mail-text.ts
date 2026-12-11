@@ -115,6 +115,10 @@ function collectText(part: Part, depth = 0): { plain: string[]; html: string[] }
   return out;
 }
 
+function looksLikeHtml(text: string): boolean {
+  return (text.match(/<\/?(?:html|body|div|table|tr|td|p|br|span|a|img|font)\b/gi) || []).length >= 3;
+}
+
 function squash(text: string): string {
   return text.replace(/[​-‍﻿­]/g, '').replace(/\s+/g, ' ').trim();
 }
@@ -122,7 +126,9 @@ function squash(text: string): string {
 export function mailText(raw: string): MailText {
   const top = splitPart(raw);
   const { plain, html } = collectText(top);
-  const plainText = squash(plain.join(' '));
+  // Some senders (and some forwarders) put HTML in the text/plain part.
+  const plainJoined = plain.join(' ');
+  const plainText = squash(looksLikeHtml(plainJoined) ? htmlToText(plainJoined) : plainJoined);
   // Some senders put a stub in text/plain ("view this mail in a browser"); the HTML then carries the receipt.
   const htmlText = squash(htmlToText(html.join(' ')));
   let body = plainText.length >= 200 || !htmlText ? plainText : htmlText;

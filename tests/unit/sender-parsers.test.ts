@@ -5,6 +5,7 @@ import { mailText, senderKey, type MailText } from '../../src/server/services/se
 import {
   applySpec,
   compareToExpectation,
+  parseCapturedDate,
   validateSpec,
   type SampleExpectation,
   type SenderParserSpec,
@@ -90,6 +91,13 @@ describe('mail text', () => {
     expect(mail.body).toContain('You paid SGD 12.00 to Shop.');
   });
 
+  it('strips HTML that a sender put in the text/plain part', () => {
+    const html = '<html><body><table><tr><td style=\\"color: red\\">Total</td><td><p>S$12.30</p></td></tr></table></body></html> '.repeat(3);
+    const mail = mailText(['From: Shop <a@shop.example>', 'Subject: Receipt', 'Content-Type: text/plain', '', html].join('\n'));
+    expect(mail.body).toContain('Total S$12.30');
+    expect(mail.body).not.toMatch(/<|style/);
+  });
+
   it('keys senders by registrable domain, and personal mail by address', () => {
     expect(senderKey('Ride Co <no-reply@mail.ride.example>')).toBe('ride.example');
     expect(senderKey('Clinic <billing@mail.clinic.com.sg>')).toBe('clinic.com.sg');
@@ -138,6 +146,15 @@ describe('sender parser spec', () => {
     expect(compareToExpectation(result, expectation('h', 1840, '2026-12-10'))).toEqual([]);
     expect(compareToExpectation(result, expectation('h', 1840, '2026-12-10', null))).toEqual(['last4']);
     expect(compareToExpectation(result, expectation('h', 1841, '2026-12-12'))).toEqual(['amount', 'date']);
+  });
+});
+
+describe('captured dates', () => {
+  it('reads day-first dates with ordinals and month-first dates', () => {
+    expect(parseCapturedDate('2nd Oct, 2026 12:08 AM')).toBe(singaporeWallTimeToUtcMs(2026, 9, 2, 0, 8));
+    expect(parseCapturedDate('10th Oct, 2026 6:12 PM')).toBe(singaporeWallTimeToUtcMs(2026, 9, 10, 18, 12));
+    expect(parseCapturedDate('Dec 11, 2026 4:52 PM')).toBe(singaporeWallTimeToUtcMs(2026, 11, 11, 16, 52));
+    expect(parseCapturedDate('11 Dec 2026 16:52')).toBe(singaporeWallTimeToUtcMs(2026, 11, 11, 16, 52));
   });
 });
 
