@@ -43,6 +43,8 @@ Receipts and wallet mail (ride hailing, marketplaces, remittance) that no adapte
 - OE activates a spec only if it agrees with the independent read of **every** queued sample (amount, currency,
   merchant, date, last four, direction). A card number is only ever its last four digits.
 - Active specs run at ingest after the built-in patterns and before the LLM fallback and the review queue.
+- A drafted parser's observation is a receipt: it joins the bank's alert or statement line for the same charge
+  (same account and amount, within 30 minutes, merchant wording ignored) and never creates a transaction by itself.
 
 ```bash
 node dist/scripts/sender-parsers.js draft          # draft, verify and activate, in place (needs the model signed in)
