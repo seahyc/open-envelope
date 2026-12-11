@@ -116,7 +116,8 @@ export interface PhoneServiceOptions {
 
 export class PhoneService {
   private agents = new Map<string, Agent>();
-  private verifiedDevices = new Map<string, Buffer>();
+  /** Digest of the credentials that last passed the slow check, tied to the stored hash it passed against. */
+  private verifiedDevices = new Map<string, { digest: Buffer; secretHash: string }>();
   private authFailures = new Map<string, number[]>();
   private hits = new Map<string, number[]>();
   dailyBudget: number;
@@ -188,7 +189,9 @@ export class PhoneService {
     if (!device) return null;
     const presented = digest(`${basic.user}:${basic.pass}`);
     const known = this.verifiedDevices.get(device.id);
-    if (!(known && crypto.timingSafeEqual(known, presented))) {
+    // A secret re-issued through Connections changes the stored hash, which voids the cache.
+    const cached = known && known.secretHash === device.secret_hash && crypto.timingSafeEqual(known.digest, presented);
+    if (!cached) {
       const now = this.now();
       const failures = (this.authFailures.get(device.id) ?? []).filter((at) => now - at < RATE_WINDOW_MS);
       if (failures.length >= AUTH_FAILURE_MAX) {
@@ -200,7 +203,7 @@ export class PhoneService {
         this.authFailures.set(device.id, failures);
         return null;
       }
-      this.verifiedDevices.set(device.id, presented);
+      this.verifiedDevices.set(device.id, { digest: presented, secretHash: device.secret_hash });
     }
     if (this.overLimit(`device:${device.id}`, DEVICE_RATE_MAX)) return 'throttled';
     return {

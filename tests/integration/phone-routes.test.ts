@@ -33,6 +33,7 @@ describe('phone app and assistant routes', () => {
   let now: number;
   let pushes: ApnsRequest[];
   let pushReply: ApnsResult;
+  let location: LocationIngestService;
   const previous = { phone: process.env.CONTEXT_PHONE, location: process.env.CONTEXT_LOCATION };
 
   const call = (method: string, path: string, headers: Record<string, string>, body?: unknown) =>
@@ -58,7 +59,7 @@ describe('phone app and assistant routes', () => {
     db = new Database(':memory:');
     runMigrations(db, { quiet: true });
     db.prepare("INSERT INTO household_members (id, name, email, created_at) VALUES ('mem-alex', 'Alex', 'alex@example.com', ?)").run(START);
-    const location = new LocationIngestService(db, { reverse: async () => 'Changi Airport T3' }, () => now);
+    location = new LocationIngestService(db, { reverse: async () => 'Changi Airport T3' }, () => now);
     location.upsertDevice('yc-iphone', 'mem-alex', DEVICE_SECRET);
     const phone = new PhoneService(db, async (request) => { pushes.push(request); return pushReply; }, () => now, { dailyBudget: 2 });
     phone.bootstrapFromEnv({ PHONE_AGENTS: `mamba:alex:${AGENT_SECRET},chris:alex:${'c'.repeat(30)},bad:alex:short` });
@@ -89,6 +90,14 @@ describe('phone app and assistant routes', () => {
     // The phone's Basic credentials are not an assistant token, and the other way round.
     expect((await call('GET', '/api/ingest/phone/agent/context', PHONE)).status).toBe(401);
     expect((await call('GET', '/api/ingest/phone/prompts', MAMBA)).status).toBe(401);
+  });
+
+  it('stops taking the old device secret once it is re-issued', async () => {
+    expect((await call('GET', '/api/ingest/phone/prompts', PHONE)).status).toBe(200);
+    location.upsertDevice('yc-iphone', 'mem-alex', 'a-brand-new-device-secret');
+    expect((await call('GET', '/api/ingest/phone/prompts', PHONE)).status).toBe(401);
+    const fresh = { ...PHONE, Authorization: `Basic ${Buffer.from('yc-iphone:a-brand-new-device-secret').toString('base64')}` };
+    expect((await call('GET', '/api/ingest/phone/prompts', fresh)).status).toBe(200);
   });
 
   it('validates the registration', async () => {
