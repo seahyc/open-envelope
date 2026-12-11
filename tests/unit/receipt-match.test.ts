@@ -76,4 +76,25 @@ describe('receipt matching', () => {
     const ids = transactions().map((t) => JSON.parse(t.observation_ids) as string[]);
     expect(ids).toEqual([['obs-a1', 'obs-r1'], ['obs-a2', 'obs-r2']]);
   });
+
+  it('joins a bank line hours later when the merchant names agree, and only then', async () => {
+    observe('alert', 'ocbc-alert', 'GRAB*A-8XYZ SINGAPORE', base + 10 * 60 * minute);
+    observe('other', 'ocbc-alert', 'COFFEE HOUSE', base + 9 * 60 * minute, -990);
+    await pipeline.processDocument('alert');
+    await pipeline.processDocument('other');
+    observe('grab', 'sender:grab.example', 'Grab', base);
+    observe('cafe', 'sender:cafe.example', 'Bean Counter', base + 60 * minute, -990);
+    await pipeline.processDocument('grab');
+    await pipeline.processDocument('cafe');
+    const ids = transactions().map((t) => JSON.parse(t.observation_ids) as string[]);
+    expect(ids).toEqual([['obs-other'], ['obs-alert', 'obs-grab']]);
+  });
+
+  it('a later alert picks up a compatible receipt from hours before', async () => {
+    observe('grab', 'sender:grab.example', 'Grab', base);
+    await pipeline.processDocument('grab');
+    observe('alert', 'ocbc-alert', 'GRAB*A-8XYZ SINGAPORE', base + 12 * 60 * minute);
+    await pipeline.processDocument('alert');
+    expect(transactions().map((t) => JSON.parse(t.observation_ids))).toEqual([['obs-alert', 'obs-grab']]);
+  });
 });

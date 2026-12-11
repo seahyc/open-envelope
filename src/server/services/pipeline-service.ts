@@ -23,7 +23,7 @@ import {
 } from './merchant-enrichment-service.js';
 import { parsePayeeAndUen } from './payee-parse.js';
 import { contextFlag } from '../lib/context-flags.js';
-import { merchantsCompatible } from '../lib/merchant-compat.js';
+import { merchantsCompatible, normalizeMerchantForMatch } from '../lib/merchant-compat.js';
 import { TriangulateService } from './context/triangulate.js';
 import { OrderMatchService } from './context/order-match.js';
 import type { ShopChargeEvent } from './context/order-sync-trigger.js';
@@ -62,10 +62,27 @@ export const CROSS_CHANNEL_ALERT_WINDOW_MS = 15 * 60 * 1000;
 
 /**
  * A merchant's own receipt (a drafted sender parser, adapter "sender:<domain>") for a charge the bank
- * also reports. It corroborates the bank's line within this window and never creates one by itself:
- * the bank's alert or statement owns the account, and words the merchant differently.
+ * also reports. It corroborates the bank's line and never creates one by itself: the bank's alert or
+ * statement owns the account. Within RECEIPT_MATCH_WINDOW_MS the merchant wording is ignored (a card
+ * wrapper renames it); up to RECEIPT_MERCHANT_WINDOW_MS the names must be compatible (a ride app's
+ * receipt and the bank's capture can be most of a day apart).
  */
 export const RECEIPT_MATCH_WINDOW_MS = 30 * 60 * 1000;
+export const RECEIPT_MERCHANT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function receiptFits(gapMs: number, receiptMerchant: string, bankMerchant: string): boolean {
+  if (gapMs <= RECEIPT_MATCH_WINDOW_MS) return true;
+  return gapMs <= RECEIPT_MERCHANT_WINDOW_MS && receiptNamesBank(receiptMerchant, bankMerchant);
+}
+
+/** A receipt names the brand ("Grab"); the bank line wraps it ("GRAB*A-8XYZ SINGAPORE", "AMAZE* GRAB SG"). */
+export function receiptNamesBank(receiptMerchant: string, bankMerchant: string): boolean {
+  const brand = normalizeMerchantForMatch(receiptMerchant);
+  const bank = normalizeMerchantForMatch(bankMerchant);
+  if (brand.length >= 4 && bank.startsWith(brand)) return true;
+  if (brand.length >= 5 && bank.includes(brand)) return true;
+  return merchantsCompatible(receiptMerchant, bankMerchant);
+}
 
 export function isReceiptAdapter(adapterName: string): boolean {
   return adapterName.startsWith('sender:');
@@ -643,13 +660,13 @@ export class PipelineService {
   }
 
   /** Bank lines a receipt can corroborate: same amount, minutes apart, not already holding this sender's receipt. */
-  private receiptCandidates<T extends { timestamp: number; amount_cents: number; observation_ids: string }>(
-    obs: { timestamp: number; amount_cents: number; adapter_name: string },
+  private receiptCandidates<T extends { timestamp: number; amount_cents: number; observation_ids: string; merchant_text: string }>(
+    obs: { timestamp: number; amount_cents: number; adapter_name: string; merchant_text: string },
     candidates: T[],
   ): T[] {
     return candidates.filter((candidate) => {
       if (candidate.amount_cents !== obs.amount_cents) return false;
-      if (Math.abs(candidate.timestamp - obs.timestamp) > RECEIPT_MATCH_WINDOW_MS) return false;
+      if (!receiptFits(Math.abs(candidate.timestamp - obs.timestamp), obs.merchant_text, candidate.merchant_text)) return false;
       const ids = JSON.parse(candidate.observation_ids) as string[];
       if (ids.length === 0) return false;
       const placeholders = ids.map(() => '?').join(',');
@@ -662,23 +679,24 @@ export class PipelineService {
 
   /** Receipts that arrived before the bank's line for the same charge: the nearest one per sender. */
   private waitingReceipts(
-    obs: { id: string; timestamp: number; amount_cents: number },
+    obs: { id: string; timestamp: number; amount_cents: number; merchant_text: string },
     accountId: string,
   ): string[] {
     const rows = this.db.prepare(`
-      SELECT o.id, o.adapter_name, o.account_hint FROM observations o
+      SELECT o.id, o.adapter_name, o.account_hint, o.merchant_text, o.timestamp FROM observations o
       WHERE o.household_id = ? AND o.adapter_name LIKE 'sender:%' AND o.amount_cents = ?
         AND ABS(o.timestamp - ?) <= ? AND o.id != ?
         AND NOT EXISTS (
           SELECT 1 FROM transactions t WHERE t.household_id = o.household_id AND t.observation_ids LIKE '%"' || o.id || '"%'
         )
       ORDER BY ABS(o.timestamp - ?) ASC
-    `).all(hh(), obs.amount_cents, obs.timestamp, RECEIPT_MATCH_WINDOW_MS, obs.id, obs.timestamp) as Array<{
-      id: string; adapter_name: string; account_hint: string;
+    `).all(hh(), obs.amount_cents, obs.timestamp, RECEIPT_MERCHANT_WINDOW_MS, obs.id, obs.timestamp) as Array<{
+      id: string; adapter_name: string; account_hint: string; merchant_text: string; timestamp: number;
     }>;
     const picked = new Map<string, string>();
     for (const row of rows) {
       if (picked.has(row.adapter_name)) continue;
+      if (!receiptFits(Math.abs(row.timestamp - obs.timestamp), row.merchant_text, obs.merchant_text)) continue;
       if (this.resolveAccountForHint(row.account_hint) !== accountId) continue;
       picked.set(row.adapter_name, row.id);
     }
