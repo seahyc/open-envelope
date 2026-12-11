@@ -145,6 +145,8 @@ async function main(): Promise<void> {
           SELECT DISTINCT o.document_hash FROM observations o
           WHERE o.household_id = ? AND o.parse_method = 'sender-parser'
             AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.household_id = o.household_id AND t.observation_ids LIKE '%"' || o.id || '"%')
+            -- A receipt on a card OE has no account for is already in review; matching it again would queue it twice.
+            AND NOT EXISTS (SELECT 1 FROM review_queue r WHERE r.observation_id = o.id AND r.reason = 'unmatched_account' AND r.resolved = 0)
         `).all(household) as Array<{ document_hash: string }>;
         for (const doc of docs) await pipeline.processDocument(doc.document_hash, { skipLlmFallback: true });
         const attached = db.prepare(`
