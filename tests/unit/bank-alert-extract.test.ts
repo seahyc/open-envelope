@@ -94,4 +94,28 @@ describe('bank-agnostic alert extraction', () => {
     expect(extracted.kind).toBe('deposit');
     expect(extracted.timestamp).toBe(new Date('Wed, 17 Jan 2024 16:45:00 +0800').getTime());
   });
+
+  it('never reads a word after "ending" as a card number', () => {
+    const extracted = extractBankAlert([
+      'From: Travel Site <refunds@travel.example>',
+      'Subject: Your Flight Refund Information',
+      'Date: Fri, 11 Dec 2026 18:29:00 +0800',
+      '',
+      'Refund Approved 18:29 | 11 December 2026 Sending Refund Refund Completed.',
+      'Estimated Refund SGD 120.50 Refund to Credit Card Account',
+      'Credit Card Number \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022',
+    ].join('\n'));
+    expect(extracted.accountHint).toBe('unknown');
+    expect(extracted.kind).toBe('refund');
+  });
+
+  it('reads the last four after a masked card number', () => {
+    const extracted = extractBankAlert([
+      'From: Shop <receipts@shop.example>',
+      'Subject: Your receipt',
+      '',
+      'You paid SGD 12.00 at COFFEE SHOP with Mastercard \u2022\u2022\u2022\u2022 4321.',
+    ].join('\n'));
+    expect(extracted.accountHint).toBe('card-4321');
+  });
 });

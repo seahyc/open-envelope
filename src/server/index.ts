@@ -33,6 +33,7 @@ import { PushService, webPushEnabled } from './services/push-service.js';
 import { authorizeEmailIngest } from './lib/email-hmac.js';
 import { parseGmailForwardingVerify } from './services/context/gmail-verify.js';
 import { resolveEmailAlert } from './services/email-alert-ingest.js';
+import { SenderParserService } from './services/sender-parsers/service.js';
 import { ConnectionsService } from './services/context/connections-service.js';
 import { registerConnectionRoutes, registerOrdersIngestRoute } from './routes/connections.js';
 import { registerHookIngestRoute, registerWebhookConnectionRoutes } from './routes/hooks.js';
@@ -118,6 +119,7 @@ const llmProvider = config.llmProvider !== 'none'
 const triageService = new LLMTriageService(llmProvider);
 const accountMappings = loadAccountMappings();
 const pipelineService = new PipelineService(db, llmProvider, accountMappings, documentStore);
+const senderParsers = new SenderParserService(db, async (hash) => documentStore.retrieve(hash).catch(() => null));
 const importService = new ImportService(db, documentStore, defaultRegistry, pipelineService);
 const transactionService = new TransactionService(db);
 const budgetService = new BudgetService(db);
@@ -235,7 +237,8 @@ async function persistResolvedEmail(
   emailText: string,
   memberId: string | null,
 ): Promise<{ observationsCreated: number; method: string; confidence: number }> {
-  const resolved = await resolveEmailAlert(raw, filename, mimeType, emailText, llmProvider);
+  const resolved = await resolveEmailAlert(raw, filename, mimeType, emailText, llmProvider,
+    (text) => senderParsers.parse(text));
   for (const obs of resolved.observations) {
     const obsId = crypto.randomBytes(8).toString('hex');
     db.prepare(`
