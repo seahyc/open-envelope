@@ -164,21 +164,29 @@ export function normalizeCurrency(raw: string): string | null {
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
+function wallTime(year: number, month: number, day: number, h?: string, min?: string, sec?: string, ap?: string): number {
+  let hour = h ? Number(h) : 0;
+  const ampm = ap?.toLowerCase().replace(/\./g, '');
+  if (ampm === 'pm' && hour < 12) hour += 12;
+  if (ampm === 'am' && hour === 12) hour = 0;
+  return singaporeWallTimeToUtcMs(year, month, day, hour, min ? Number(min) : 0, sec ? Number(sec) : 0);
+}
+
 /** A captured date (and optional time) as Singapore wall time, in ms. */
 export function parseCapturedDate(raw: string): number | null {
+  // Day-first with an ordinal or a comma: "2nd Oct, 2026 12:08 AM", "10 October, 2026".
+  const dayFirst = raw.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})(?:[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([ap]\.?m\.?)?)?/i);
+  if (dayFirst && (/(?:st|nd|rd|th)\b|,/i.test(dayFirst[0]))) {
+    const month = MONTHS.indexOf(dayFirst[2]!.slice(0, 3).toLowerCase());
+    if (month >= 0) return wallTime(Number(dayFirst[3]), month, Number(dayFirst[1]), dayFirst[4], dayFirst[5], dayFirst[6], dayFirst[7]);
+  }
   const sg = parseSingaporeDateTime(raw);
   if (sg != null) return sg;
   // Month-first: "Dec 11, 2026", "December 11 2026 4:52 PM".
   const m = raw.match(/\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})(?:[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([ap]\.?m\.?)?)?/i);
   if (m) {
     const month = MONTHS.indexOf(m[1]!.slice(0, 3).toLowerCase());
-    if (month >= 0) {
-      let hour = m[4] ? Number(m[4]) : 0;
-      const ampm = m[7]?.toLowerCase().replace(/\./g, '');
-      if (ampm === 'pm' && hour < 12) hour += 12;
-      if (ampm === 'am' && hour === 12) hour = 0;
-      return singaporeWallTimeToUtcMs(Number(m[3]), month, Number(m[2]), hour, m[5] ? Number(m[5]) : 0, m[6] ? Number(m[6]) : 0);
-    }
+    if (month >= 0) return wallTime(Number(m[3]), month, Number(m[2]), m[4], m[5], m[6], m[7]);
   }
   return null;
 }
