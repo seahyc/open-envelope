@@ -40,6 +40,8 @@ import { HooksService } from './services/context/hooks-service.js';
 import { registerLocationIngestRoute } from './routes/location.js';
 import { registerSmsRoutes } from './routes/sms.js';
 import { registerPhoneRoutes } from './routes/phone.js';
+import { registerAgentReadRoutes } from './routes/agent.js';
+import { AgentReadService } from './services/agent/agent-read-service.js';
 import { PhoneService } from './services/phone/phone-service.js';
 import { apnsConfigFromEnv, createApnsTransport } from './services/phone/apns.js';
 import { SmsIngestService } from './services/context/sms-ingest.js';
@@ -163,6 +165,8 @@ const phoneService = new PhoneService(
   PhoneService.optionsFromEnv(),
 );
 phoneService.bootstrapFromEnv();
+const agentRead = new AgentReadService(db, () => Date.now(), AgentReadService.homeFromEnv());
+agentRead.bootstrapFromEnv();
 calendarPoll.bootstrapFromEnv();
 
 if (!process.env.VITEST) {
@@ -316,6 +320,8 @@ app.use('*', async (c, next) => {
     || path === '/api/ingest/orders'
     || path === '/api/ingest/orders/sync-status'
     || path.startsWith('/api/ingest/phone/')
+    // Own bearer token (AGENT_READ_TOKENS). Not on the Access bypass: bots call it on the server itself.
+    || path.startsWith('/api/agent/')
     || path.startsWith('/api/hooks/')
     || path.startsWith('/api/auth/')
     || path.startsWith('/api/join/')
@@ -1042,6 +1048,7 @@ registerSmsRoutes(app, { sms: smsIngest });
 
 registerLocationIngestRoute(app, { locationIngest, triangulate });
 registerPhoneRoutes(app, { phone: phoneService });
+registerAgentReadRoutes(app, { agentRead });
 
 app.post('/api/context/links/:id/confirm', async (c) => {
   const body = await c.req.json().catch(() => ({})) as { split?: boolean };

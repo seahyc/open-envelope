@@ -106,6 +106,7 @@ Environment variables (see `.env.example`):
 - `INGEST_API_KEY` for webhook ingestion
 - `CONTEXT_LOCATION` + `LOCATION_DEVICES`, `CONTEXT_SMS` + `SMS_FEEDS` for the phone feeds (see "Phone Feeds")
 - `CONTEXT_PHONE` + `PHONE_AGENTS` + `APNS_*` for questions to the phone app (see "Phone app")
+- `AGENT_READ_TOKENS` (and optionally `AGENT_HOME`) for read-only assistant access (see "Read-only access for assistants")
 - `DEMO_MODE=true` to load synthetic data on startup
 - `LLM_PROVIDER=none|codex|openai` for optional AI features (hosted: app-level key + per-household cap; self-host: bring your own)
 - Product spec: `docs/ux/onboarding-general.md`
@@ -439,6 +440,31 @@ curl -sS https://open-envelope.example.com/api/ingest/phone/agent/prompts \
   -H "Authorization: Bearer agent.mamba.$MAMBA_PHONE_SECRET" -H 'Content-Type: application/json' \
   -d '{"body":"You are at Changi T3. On SQ322 at 23:55?","options":[{"id":"yes","label":"Yes"},{"id":"other","label":"Other flight"},{"id":"dropoff","label":"Dropping someone off"}],"allowText":true,"place":{"lat":1.3554,"lng":103.9864,"label":"Changi T3"},"dedupeKey":"flight-SQ322-2026-12-11"}'
 ```
+
+### Read-only access for assistants
+
+Bots (or any script) can read through `/api/agent/*` with their own token, without the web login. Every route is GET; nothing writes.
+
+Mint a token, give the first line to the bot (a 0600 file it alone reads), and append the second to `AGENT_READ_TOKENS` in `.env` (comma-separated). The server keeps only a sha256 of each token.
+
+```bash
+node scripts/mint-agent-token.mjs mamba alex location+finance+events
+# token=oer.mamba.<secret>
+# env=mamba:alex:location+finance+events:<sha256>
+```
+
+| Scope | Route | What |
+| --- | --- | --- |
+| any | `GET /api/agent/whoami` | The token's name, member and scopes |
+| `presence` or `location` | `GET /api/agent/presence` | `home`, `away`, `travelling` (over 50 km from home) or `unknown`, the age of the last point and the motion. No coordinates |
+| `location` | `GET /api/agent/location?hours=24` | The last point (coordinates, battery, motion, network) and place visits in the window |
+| `finance` | `GET /api/agent/transactions?days=7&limit=50` | Transactions with account and envelope names |
+| `finance` | `GET /api/agent/envelopes` | Envelopes and monthly targets |
+| `events` | `GET /api/agent/events?after=<cursor>&limit=100` | Change feed, oldest first: `location.arrived`, `location.left`, `location.point` (first point in each 15 minutes and every motion change) and `phone.answer`. Resume with `next`; `more: true` means read again now |
+
+Home is `AGENT_HOME=lat,lng` when set, otherwise the place with the most time spent in the last 60 days. Twenty failed sign-ins in a minute pause the routes for a minute.
+
+Keep `/api/agent/` off the Cloudflare Access bypass. Assistants on the same server call the container directly; publish it on loopback only, for example `ports: ["127.0.0.1:3101:3100"]` in `docker-compose.override.yml`.
 
 ## Backup and Restore
 
