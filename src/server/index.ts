@@ -39,6 +39,9 @@ import { registerHookIngestRoute, registerWebhookConnectionRoutes } from './rout
 import { HooksService } from './services/context/hooks-service.js';
 import { registerLocationIngestRoute } from './routes/location.js';
 import { registerSmsRoutes } from './routes/sms.js';
+import { registerPhoneRoutes } from './routes/phone.js';
+import { PhoneService } from './services/phone/phone-service.js';
+import { apnsConfigFromEnv, createApnsTransport } from './services/phone/apns.js';
 import { SmsIngestService } from './services/context/sms-ingest.js';
 import { IngestEventPipeline } from './services/context/ingest-events.js';
 import { OrderSyncStateStore } from './services/context/order-sync-state.js';
@@ -152,6 +155,14 @@ const smsIngest = new SmsIngestService(db, (documentHash) =>
   pipelineService.processDocument(documentHash, { skipLlmFallback: true }));
 smsIngest.bootstrapFromEnv();
 locationIngest.bootstrapFromEnv();
+const apnsConfig = apnsConfigFromEnv();
+const phoneService = new PhoneService(
+  db,
+  apnsConfig ? createApnsTransport(apnsConfig) : null,
+  () => Date.now(),
+  PhoneService.optionsFromEnv(),
+);
+phoneService.bootstrapFromEnv();
 calendarPoll.bootstrapFromEnv();
 
 if (!process.env.VITEST) {
@@ -304,6 +315,7 @@ app.use('*', async (c, next) => {
     || path === '/api/ingest/sms'
     || path === '/api/ingest/orders'
     || path === '/api/ingest/orders/sync-status'
+    || path.startsWith('/api/ingest/phone/')
     || path.startsWith('/api/hooks/')
     || path.startsWith('/api/auth/')
     || path.startsWith('/api/join/')
@@ -1029,6 +1041,7 @@ registerWebhookConnectionRoutes(app, { db, hooks, triangulate });
 registerSmsRoutes(app, { sms: smsIngest });
 
 registerLocationIngestRoute(app, { locationIngest, triangulate });
+registerPhoneRoutes(app, { phone: phoneService });
 
 app.post('/api/context/links/:id/confirm', async (c) => {
   const body = await c.req.json().catch(() => ({})) as { split?: boolean };

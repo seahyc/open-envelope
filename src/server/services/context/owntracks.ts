@@ -13,7 +13,11 @@ export interface OwnTracksLocation {
 
 /** Optional fields of `_type: location` worth keeping (OwnTracks Booklet, JSON page). */
 const EXTRA_NUMBER_FIELDS = ['alt', 'vel', 'cog', 'batt', 'bs', 'm'] as const;
-const EXTRA_STRING_FIELDS = ['t', 'conn'] as const;
+/**
+ * `vis` (`arr`/`dep`) and `motion` are not OwnTracks fields: the phone app adds them to
+ * points it takes from iOS visit events and the motion coprocessor.
+ */
+const EXTRA_STRING_FIELDS = ['t', 'conn', 'vis', 'motion'] as const;
 
 function numeric(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;

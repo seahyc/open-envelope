@@ -4,11 +4,14 @@ title = "OpenEnvelope Gitleaks Config"
 useDefault = true
 
 # Values that look like secrets to the default rules and are not: the test card number, the example
-# household's addresses, and the deliberately wrong login in the docs' smoke check.
+# household's addresses, the deliberately wrong login in the docs' smoke check, and the phone tests'
+# made-up assistant secret and test device key (derived from a fixed string in the test itself).
 [allowlist]
 description = "Synthetic test data and documented placeholders"
 regexes = [
     '''4111-?1111-?1111-?1111''',
     '''(alex|sam)@example\.com''',
     '''wrong:wrong''',
+    '''mamba-secret-for-tests-0123456789''',
+    '''ciU/uQTQyAupW1aJ7UUtvrtOq8sAmk/\+MxONagT0ReY=''',
 ]

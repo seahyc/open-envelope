@@ -58,6 +58,9 @@ export const TENANT_TABLES = [
   'order_sync_state',
   'sms_feeds',
   'sms_messages',
+  'phone_devices',
+  'phone_prompts',
+  'phone_quiet_places',
 ] as const;
 
 export type TenantTable = (typeof TENANT_TABLES)[number];

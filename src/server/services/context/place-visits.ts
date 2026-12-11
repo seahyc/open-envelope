@@ -8,6 +8,24 @@ const CLUSTER_METERS = 120;
 const MAX_GAP_MS = 15 * 60 * 1000;
 const MIN_DWELL_MS = 8 * 60 * 1000;
 
+interface VisitPoint {
+  lat: number;
+  lng: number;
+  recorded_at: number;
+  arrival: boolean;
+}
+
+/** The phone app's `vis` field on a point taken from an iOS visit event: `arr` or `dep`. */
+function visitMarker(raw: string | null): string | null {
+  if (!raw || !raw.includes('"vis"')) return null;
+  try {
+    const value = (JSON.parse(raw) as { vis?: unknown }).vis;
+    return typeof value === 'string' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export function haversineMeters(
   a: { lat: number; lng: number },
   b: { lat: number; lng: number }
@@ -27,15 +45,21 @@ export async function derivePlaceVisits(
   nominatim: NominatimLookup,
   now = Date.now()
 ): Promise<number> {
-  const points = db.prepare(`
-    SELECT lat, lng, recorded_at
+  const rows = db.prepare(`
+    SELECT lat, lng, recorded_at, raw_json
     FROM location_points
     WHERE member_id = ?
     ORDER BY recorded_at ASC
-  `).all(memberId) as Array<{ lat: number; lng: number; recorded_at: number }>;
+  `).all(memberId) as Array<{ lat: number; lng: number; recorded_at: number; raw_json: string | null }>;
+  const points: VisitPoint[] = rows.map((row) => ({
+    lat: row.lat,
+    lng: row.lng,
+    recorded_at: row.recorded_at,
+    arrival: visitMarker(row.raw_json) === 'arr',
+  }));
 
   let created = 0;
-  let cluster: Array<{ lat: number; lng: number; recorded_at: number }> = [];
+  let cluster: VisitPoint[] = [];
 
   async function flush() {
     if (cluster.length === 0) return;
@@ -89,7 +113,9 @@ export async function derivePlaceVisits(
     const anchor = cluster[0]!;
     const prev = cluster[cluster.length - 1]!;
     const near = haversineMeters(anchor, point) <= CLUSTER_METERS;
-    const recent = point.recorded_at - prev.recorded_at <= MAX_GAP_MS;
+    // A phone that reported an iOS visit arrival sends nothing more until it leaves, so the
+    // gap after an arrival is the stay itself, not missing data.
+    const recent = point.recorded_at - prev.recorded_at <= MAX_GAP_MS || prev.arrival;
     if (near && recent) {
       cluster.push(point);
     } else {
