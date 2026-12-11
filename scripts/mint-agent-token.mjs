@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Mints a read-only assistant token for /api/agent/*.
+// Mints an assistant token for /api/agent/* (read-only, except the fitness-write scope).
 //   node scripts/mint-agent-token.mjs <name> <member> <scope+scope> [asker+asker]
 // `asker+asker` names the phone agents (PHONE_AGENTS names) whose answered questions this token
 // may read in the events feed. Left out, it reads none.
@@ -9,7 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 const NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const [name, member, scopes, askers = '', ...extra] = process.argv.slice(2);
-const known = ['presence', 'location', 'finance', 'events'];
+const known = ['presence', 'location', 'finance', 'events', 'fitness', 'fitness-write'];
 if (!name || !NAME.test(name) || !member || !scopes || extra.length > 0
   || !scopes.split('+').every((s) => known.includes(s))
   || (askers && !askers.split('+').every((a) => NAME.test(a)))) {

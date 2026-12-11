@@ -893,6 +893,112 @@ export const migrations: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_phone_quiet_places_member
         ON phone_quiet_places(member_id);
     `,
+  },  {
+    // Training and body data that used to live in the Kratos engine's events.jsonl: sets, workouts
+    // (the phone's Health workouts too), body metrics, the athlete profile, gym calibrations and the
+    // planned session dates. Assistants read and write it through /api/agent/fitness (scopes fitness,
+    // fitness-write). source + source_ref make every write idempotent.
+    version: 23,
+    name: 'fitness',
+    up: `
+      CREATE TABLE IF NOT EXISTS fitness_sets (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        performed_on TEXT NOT NULL,
+        performed_at INTEGER,
+        exercise TEXT NOT NULL,
+        gym TEXT,
+        weight_kg REAL NOT NULL,
+        reps INTEGER NOT NULL,
+        rir REAL,
+        workout_id TEXT,
+        notes TEXT,
+        source TEXT NOT NULL,
+        source_ref TEXT,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (member_id) REFERENCES household_members(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_fitness_sets_member ON fitness_sets(member_id, performed_on);
+      CREATE INDEX IF NOT EXISTS idx_fitness_sets_exercise ON fitness_sets(member_id, exercise, performed_on);
+      CREATE INDEX IF NOT EXISTS idx_fitness_sets_created ON fitness_sets(member_id, created_at, id);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_fitness_sets_ref ON fitness_sets(member_id, source, source_ref)
+        WHERE source_ref IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS fitness_workouts (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        activity TEXT NOT NULL,
+        gym TEXT,
+        energy_kcal REAL,
+        distance_m REAL,
+        avg_hr REAL,
+        notes TEXT,
+        source TEXT NOT NULL,
+        source_ref TEXT,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (member_id) REFERENCES household_members(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_fitness_workouts_member ON fitness_workouts(member_id, started_at);
+      CREATE INDEX IF NOT EXISTS idx_fitness_workouts_created ON fitness_workouts(member_id, created_at, id);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_fitness_workouts_ref ON fitness_workouts(member_id, source, source_ref)
+        WHERE source_ref IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS fitness_body_metrics (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        metric TEXT NOT NULL,
+        value REAL NOT NULL,
+        unit TEXT NOT NULL,
+        measured_at INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        source_ref TEXT,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (member_id) REFERENCES household_members(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_fitness_body_member ON fitness_body_metrics(member_id, metric, measured_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_fitness_body_ref ON fitness_body_metrics(member_id, source, source_ref)
+        WHERE source_ref IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS fitness_profile (
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        PRIMARY KEY (member_id, key),
+        FOREIGN KEY (member_id) REFERENCES household_members(id)
+      );
+
+      CREATE TABLE IF NOT EXISTS fitness_gym_calibrations (
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        gym TEXT NOT NULL,
+        exercise TEXT NOT NULL,
+        factor REAL NOT NULL,
+        increment_kg REAL NOT NULL,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        PRIMARY KEY (member_id, gym, exercise),
+        FOREIGN KEY (member_id) REFERENCES household_members(id)
+      );
+
+      CREATE TABLE IF NOT EXISTS fitness_plan_sessions (
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        planned_on TEXT NOT NULL,
+        label TEXT,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        PRIMARY KEY (member_id, planned_on),
+        FOREIGN KEY (member_id) REFERENCES household_members(id)
+      );
+    `,
   },
 ];
 

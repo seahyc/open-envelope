@@ -42,6 +42,7 @@ import { registerSmsRoutes } from './routes/sms.js';
 import { registerPhoneRoutes } from './routes/phone.js';
 import { registerAgentReadRoutes } from './routes/agent.js';
 import { AgentReadService } from './services/agent/agent-read-service.js';
+import { FitnessService } from './services/agent/fitness-service.js';
 import { PhoneService } from './services/phone/phone-service.js';
 import { apnsConfigFromEnv, createApnsTransport } from './services/phone/apns.js';
 import { SmsIngestService } from './services/context/sms-ingest.js';
@@ -1048,7 +1049,7 @@ registerSmsRoutes(app, { sms: smsIngest });
 
 registerLocationIngestRoute(app, { locationIngest, triangulate });
 registerPhoneRoutes(app, { phone: phoneService });
-registerAgentReadRoutes(app, { agentRead });
+registerAgentReadRoutes(app, { agentRead, fitness: new FitnessService(db) });
 
 app.post('/api/context/links/:id/confirm', async (c) => {
   const body = await c.req.json().catch(() => ({})) as { split?: boolean };
