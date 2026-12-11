@@ -9,7 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 const NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const [name, member, scopes, askers = '', ...extra] = process.argv.slice(2);
-const known = ['presence', 'location', 'finance', 'events', 'fitness', 'fitness-write'];
+const known = ['presence', 'location', 'finance', 'shared-finance', 'events', 'fitness', 'fitness-write'];
 if (!name || !NAME.test(name) || !member || !scopes || extra.length > 0
   || !scopes.split('+').every((s) => known.includes(s))
   || (askers && !askers.split('+').every((a) => NAME.test(a)))) {

@@ -462,6 +462,7 @@ The optional last field lists the phone agents (names in `PHONE_AGENTS`) whose a
 | `location` | `GET /api/agent/location?hours=24` | The last point (coordinates, battery, motion, network) and place visits in the window |
 | `finance` | `GET /api/agent/transactions?days=7&limit=50` | Transactions with account and envelope names |
 | `finance` | `GET /api/agent/envelopes` | Envelopes and monthly targets |
+| `shared-finance` | `GET /api/agent/transactions`, `GET /api/agent/envelopes` | Only the household's shared money: what `AGENT_SHARED_FINANCE` names (below). Nothing when it is empty |
 | `events` | `GET /api/agent/events?after=<cursor>&limit=100` | Change feed, oldest first: `location.arrived`, `location.left`, `location.point` (first point in each 15 minutes and every motion change), `phone.answer` (only for the token's listed phone agents), and logged training (`fitness.set`, `fitness.workout`). Resume with `next`; `more: true` means read again now |
 | `fitness` | `GET /api/agent/fitness/summary?days=60` | Profile, gym calibrations, planned sessions, days trained, the latest set per exercise, latest body metrics |
 | `fitness` | `GET /api/agent/fitness/sets?days=90&exercise=squat` | Sets, newest first |
@@ -473,6 +474,8 @@ The optional last field lists the phone agents (names in `PHONE_AGENTS`) whose a
 | `fitness-write` | `PUT /api/agent/fitness/gyms` / `PUT /api/agent/fitness/plan` | A gym's calibration for an exercise (`factor`, `incrementKg`); planned session dates (replaces `from`..`to`) |
 
 Writes are idempotent: `source` (the token's name, or the body's `source`) and `sourceRef` are unique per member, so a retried write or a re-run migration inserts nothing twice. A list is all or nothing: one bad item and nothing is written (400 with the reason).
+
+`AGENT_SHARED_FINANCE` says which money is shared, for a token that answers someone the owner shares a household with: comma-separated rules, set by the owner, never per transaction. `account:<name or alias>` (a joint account or card), `category:<prefix>` (the category or any under it, e.g. `expenses.personal-expenses.housing`), `envelope-owner:<owner>` (transactions in envelopes with that owner, e.g. `shared`, and only those envelopes), `counterparty:<word>` (transfers whose merchant text names that person). Unset, a `shared-finance` token sees no transaction and no envelope.
 
 Home is `AGENT_HOME=lat,lng` when set, otherwise the place with the most time spent in the last 60 days. Twenty failed sign-ins in a minute pause the routes for a minute.
 
