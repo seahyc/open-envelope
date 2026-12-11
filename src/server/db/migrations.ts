@@ -821,6 +821,79 @@ export const migrations: Migration[] = [
         ON sms_messages(household_id, received_at);
     `,
   },
+  {
+    // Phone app: push registration for a location device, questions the assistants ask
+    // on the phone ("confirm, don't assume"), and places where they must not ask.
+    // No foreign key to location_devices, so removing a device stays a plain delete.
+    version: 22,
+    name: 'phone_prompts',
+    up: `
+      CREATE TABLE IF NOT EXISTS phone_devices (
+        device_id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        apns_token TEXT,
+        apns_env TEXT,
+        bundle_id TEXT,
+        push_public_key TEXT,
+        app_version TEXT,
+        registered_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        FOREIGN KEY (member_id) REFERENCES household_members(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_phone_devices_member
+        ON phone_devices(household_id, member_id, last_seen_at);
+
+      CREATE TABLE IF NOT EXISTS phone_prompts (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        agent TEXT NOT NULL,
+        title TEXT,
+        body TEXT NOT NULL,
+        options_json TEXT NOT NULL,
+        allow_text INTEGER NOT NULL DEFAULT 0,
+        require_unlock INTEGER NOT NULL DEFAULT 0,
+        priority TEXT NOT NULL DEFAULT 'normal',
+        place_lat REAL,
+        place_lng REAL,
+        place_label TEXT,
+        dedupe_key TEXT,
+        status TEXT NOT NULL,
+        delivery TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        answered_at INTEGER,
+        answer_kind TEXT,
+        answer_option TEXT,
+        answer_text TEXT,
+        FOREIGN KEY (member_id) REFERENCES household_members(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_phone_prompts_member
+        ON phone_prompts(member_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_phone_prompts_agent
+        ON phone_prompts(agent, updated_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_phone_prompts_dedupe
+        ON phone_prompts(agent, dedupe_key) WHERE dedupe_key IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS phone_quiet_places (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        lat REAL NOT NULL,
+        lng REAL NOT NULL,
+        radius_m REAL NOT NULL,
+        label TEXT,
+        prompt_id TEXT,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (member_id) REFERENCES household_members(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_phone_quiet_places_member
+        ON phone_quiet_places(member_id);
+    `,
+  },
 ];
 
 export function runMigrations(

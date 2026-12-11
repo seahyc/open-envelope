@@ -244,7 +244,11 @@ export class ConnectionsService {
       if (deleteData) {
         this.db.prepare('DELETE FROM location_points WHERE member_id = ?').run(memberId);
         this.db.prepare('DELETE FROM place_visits WHERE member_id = ?').run(memberId);
+        this.db.prepare('DELETE FROM phone_prompts WHERE member_id = ?').run(memberId);
+        this.db.prepare('DELETE FROM phone_quiet_places WHERE member_id = ?').run(memberId);
       }
+      // The phone app signs in as the location device, so its push registration goes too.
+      this.db.prepare('DELETE FROM phone_devices WHERE member_id = ?').run(memberId);
       this.db.prepare('DELETE FROM location_devices WHERE member_id = ?').run(memberId);
       return;
     }
@@ -428,6 +432,7 @@ export function seedConnectionsScenario(
   db.prepare('DELETE FROM ingest_mailboxes WHERE member_id = ?').run(memberId);
   db.prepare('DELETE FROM extension_tokens WHERE member_id = ?').run(memberId);
   db.prepare('DELETE FROM location_points WHERE member_id = ?').run(memberId);
+  db.prepare('DELETE FROM phone_devices WHERE member_id = ?').run(memberId);
   db.prepare('DELETE FROM location_devices WHERE member_id = ?').run(memberId);
   db.prepare('DELETE FROM calendar_events WHERE member_id = ?').run(memberId);
   db.prepare('DELETE FROM member_calendar_feeds WHERE member_id = ?').run(memberId);

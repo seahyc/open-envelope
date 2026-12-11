@@ -105,6 +105,7 @@ Environment variables (see `.env.example`):
 - `AUTH_MAGIC_CAPTURE=1` (dev/test only: magic-link URL in JSON, no SMTP)
 - `INGEST_API_KEY` for webhook ingestion
 - `CONTEXT_LOCATION` + `LOCATION_DEVICES`, `CONTEXT_SMS` + `SMS_FEEDS` for the phone feeds (see "Phone Feeds")
+- `CONTEXT_PHONE` + `PHONE_AGENTS` + `APNS_*` for questions to the phone app (see "Phone app")
 - `DEMO_MODE=true` to load synthetic data on startup
 - `LLM_PROVIDER=none|codex|openai` for optional AI features (hosted: app-level key + per-household cap; self-host: bring your own)
 - Product spec: `docs/ux/onboarding-general.md`
@@ -405,6 +406,39 @@ Two feeds a phone can send straight to your server. Both are off by default and 
 | SMS bank alerts | `POST /api/ingest/sms` | `CONTEXT_SMS=1`, `SMS_FEEDS=feedId:member:secret` | iOS Shortcuts automation: "Message contains ..." → Get Contents of URL |
 
 SMS that looks like a one-time code is dropped and never stored. An SMS from a known bank that reads as a complete card or account alert goes through the same pipeline as an email alert; everything else is kept as raw text for 90 days.
+
+#### Phone app
+
+A native iOS app can replace OwnTracks: it posts the same OwnTracks messages to `/api/ingest/location` with the same device credentials, plus `vis` (`arr`/`dep` on points taken from iOS visit events) and `motion` (`still`, `walking`, `running`, `cycling`, `driving`). An arrival followed by a departure at the same spot counts as one place visit, however long the gap.
+
+With `CONTEXT_PHONE=1` it also takes questions from assistants and sends back the answers. Everything sits under `/api/ingest/phone/`, the path that skips the Cloudflare Access login, and each side brings its own credentials.
+
+| Who | Auth | Route | What |
+| --- | --- | --- | --- |
+| Phone | Basic, the location device's id and secret | `POST /api/ingest/phone/register` | APNs token, `production` or `sandbox`, bundle id, and a P-256 public key (X9.63, base64) |
+| Phone | same | `GET /api/ingest/phone/prompts` | Open questions |
+| Phone | same | `POST /api/ingest/phone/prompts/:id/answer` | `{"kind":"option","option":"yes"}`, `{"kind":"text","text":"..."}`, `{"kind":"never_here"}` or `{"kind":"dismissed"}` |
+| Assistant | `Bearer agent.<name>.<secret>` from `PHONE_AGENTS` | `POST /api/ingest/phone/agent/prompts` | Ask: `body` (400 chars), optional `title`, up to 3 `options` (`{id,label}`), `allowText`, `place` (`{lat,lng,label}`), `priority` (`normal`/`time-sensitive`), `expiresInMinutes` (5-1440, default 240), `dedupeKey`, `requireUnlock` |
+| Assistant | same | `GET /api/ingest/phone/agent/prompts/:id` | The question and its answer |
+| Assistant | same | `GET /api/ingest/phone/agent/prompts?since=<ms>` | Its questions changed since then, for polling |
+| Assistant | same | `DELETE /api/ingest/phone/agent/prompts/:id` | Withdraw a question still open |
+| Assistant | same | `GET /api/ingest/phone/agent/context` | Last location point (battery, motion, visit edge), last place visit, push status, questions left today |
+
+Guard rails, all on the server:
+
+- **Budget.** At most `PHONE_PROMPT_DAILY_BUDGET` questions (default 4) reach the phone per local day; past it, asking answers `429 {"error":"budget"}`. Every question asked counts, pushed or not, since the app lists open questions either way.
+- **Never ask here.** That answer saves a 150 m quiet zone around the question's place (the one the assistant named, else the phone's position when it was asked), or around the phone's position now if neither was known. A later question answers `409 {"error":"quiet_place"}` if either the place it names or the phone's current position is in a quiet zone.
+- **Dedupe.** The same `dedupeKey` from the same assistant returns the first question and sends nothing.
+- **Encrypted push.** Apple only carries ciphertext: each push is sealed to the phone's public key (ECDH P-256, HKDF-SHA256, AES-256-GCM with the question id bound in). The phone decrypts it in its notification extension. The server keeps only public keys.
+- **Scope.** An assistant reads only its own questions. Questions expire (default 4 hours); a late answer is still recorded.
+
+Example, from an assistant:
+
+```bash
+curl -sS https://open-envelope.example.com/api/ingest/phone/agent/prompts \
+  -H "Authorization: Bearer agent.mamba.$MAMBA_PHONE_SECRET" -H 'Content-Type: application/json' \
+  -d '{"body":"You are at Changi T3. On SQ322 at 23:55?","options":[{"id":"yes","label":"Yes"},{"id":"other","label":"Other flight"},{"id":"dropoff","label":"Dropping someone off"}],"allowText":true,"place":{"lat":1.3554,"lng":103.9864,"label":"Changi T3"},"dedupeKey":"flight-SQ322-2026-12-11"}'
+```
 
 ## Backup and Restore
 
