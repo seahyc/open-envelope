@@ -3,7 +3,9 @@
  * Draft, verify and run parsers for senders OE has no adapter for.
  *
  *   sender-parsers status
- *   sender-parsers draft [--sender s] [--concurrency n]       draft with Codex, verify, activate (all in place)
+ *   sender-parsers draft [--sender s] [--concurrency n]       draft, verify, activate (all in place)
+ *
+ * The drafting model is SENDER_PARSER_MODEL: codex (default) or claude (the claude CLI).
  *   sender-parsers export-samples <file>                      queued mail as decoded text, for drafting elsewhere
  *   sender-parsers draft-file <samples> <out> [--sender s]    draft from an exported file (no DB)
  *   sender-parsers import <drafts>                            verify drafted specs against the queue and activate
@@ -18,7 +20,7 @@ import { LocalDocumentStore } from '../server/storage/document-store.js';
 import { PipelineService } from '../server/services/pipeline-service.js';
 import { runWithHouseholdAsync } from '../server/lib/tenancy.js';
 import { SenderParserService, type QueuedSample } from '../server/services/sender-parsers/service.js';
-import { CodexDraftModel, draftSenderParser, type DraftResult } from '../server/services/sender-parsers/drafter.js';
+import { draftModelFromEnv, draftSenderParser, type DraftResult } from '../server/services/sender-parsers/drafter.js';
 import type { MailText } from '../server/services/sender-parsers/mail-text.js';
 
 interface ExportedSample {
@@ -50,7 +52,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 async function draftAll(groups: Array<[string, ExportedSample[]]>): Promise<DraftResult[]> {
-  const model = CodexDraftModel.fromEnv();
+  const model = draftModelFromEnv();
   return mapLimit(groups, concurrency, async ([sender, samples]) => {
     const result = await draftSenderParser(model, sender, samples);
     console.error(`drafted ${sender}: ${samples.length} samples, ${result.attempts} attempts, ${result.failures.length ? `failing ${result.failures.length}` : 'all reproduced'}`);
@@ -117,7 +119,7 @@ async function main(): Promise<void> {
           drafts = (JSON.parse(readFileSync(args[1], 'utf-8')) as DraftResult[])
             .filter((d) => !onlySender || d.sender === onlySender);
         }
-        const draftedBy = command === 'draft' ? CodexDraftModel.fromEnv().name : (flag('drafted-by') || 'import');
+        const draftedBy = command === 'draft' ? draftModelFromEnv().name : (flag('drafted-by') || 'import');
         const outcomes = drafts.map((d) => {
           const samples: QueuedSample[] = queued.get(d.sender) ?? [];
           if (!d.spec) {

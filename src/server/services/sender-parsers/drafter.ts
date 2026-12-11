@@ -1,9 +1,10 @@
+import { execFile } from 'child_process';
 import { executeCodex, type CodexConfig } from '../../lib/llm-provider-codex.js';
 import { DEFAULT_CODEX_BIN, DEFAULT_CODEX_MODEL, parseCodexExtraConfig } from '../../lib/codex-defaults.js';
 import type { MailText } from './mail-text.js';
 import { applySpec, compareToExpectation, singaporeDate, validateSpec, type SampleExpectation, type SenderParserSpec } from './spec.js';
 
-/** The two LLM calls drafting needs. Codex in production; a fake in tests. */
+/** The two LLM calls drafting needs: Codex or the claude CLI (draftModelFromEnv); a fake in tests. */
 export interface DraftModel {
   readonly name: string;
   /** Read one mail on its own, without any parser in view. */
@@ -31,7 +32,8 @@ const SAMPLES_IN_PROMPT = 8;
 
 function mailForPrompt(mail: MailText, index: number): string {
   const date = mail.date != null ? new Date(mail.date).toISOString() : 'unknown';
-  return `--- sample ${index + 1} ---\nSubject: ${mail.subject}\nDate header: ${date}\nBody: ${mail.body.slice(0, BODY_FOR_PROMPT)}`;
+  const fromName = mail.from.replace(/<[^>]*>/, '').replace(/"/g, '').trim() || mail.from;
+  return `--- sample ${index + 1} ---\nFrom: ${fromName}\nSubject: ${mail.subject}\nDate header: ${date}\nBody: ${mail.body.slice(0, BODY_FOR_PROMPT)}`;
 }
 
 const READ_SCHEMA = {
@@ -76,35 +78,25 @@ Template:
 }
 "group" defaults to 1. Keep regexes short and anchored on stable labels ("Total", "Amount paid"), not on values that change between mails. No nested quantifiers like (a+)+.`;
 
-export class CodexDraftModel implements DraftModel {
-  readonly name: string;
+type Ask = <T>(prompt: string, schema: Record<string, unknown>, purpose: 'read' | 'draft') => Promise<T>;
 
-  constructor(private config: CodexConfig, private draftEffort = 'medium') {
-    this.name = `codex:${config.codexModel || DEFAULT_CODEX_MODEL}`;
-  }
+interface ReadOutput {
+  is_transaction: boolean; amount: number | null; currency: string | null; date: string | null;
+  merchant: string | null; last4: string | null; direction: 'debit' | 'credit' | null;
+}
 
-  static fromEnv(): CodexDraftModel {
-    return new CodexDraftModel({
-      codexBin: process.env.CODEX_BIN || DEFAULT_CODEX_BIN,
-      codexHome: process.env.CODEX_HOME,
-      codexModel: process.env.CODEX_MODEL || DEFAULT_CODEX_MODEL,
-      codexReasoningEffort: process.env.CODEX_REASONING_EFFORT || 'low',
-      extraConfig: parseCodexExtraConfig(),
-      timeout: parseInt(process.env.SENDER_PARSER_TIMEOUT || '240000', 10),
-    }, process.env.SENDER_PARSER_DRAFT_EFFORT || 'medium');
-  }
+/** The read and draft prompts, over any model that answers a prompt with JSON matching a schema. */
+export class PromptDraftModel implements DraftModel {
+  constructor(readonly name: string, private ask: Ask) {}
 
   async read(mail: MailText): Promise<Omit<SampleExpectation, 'documentHash'>> {
     const prompt = `Read this email and say whether it confirms that money actually moved (a payment charged, a top-up, a refund paid out, a transfer made).
 An order shipped or delivered notice, a sign-in alert, marketing, or a request still pending is not a transaction.
-If it is a transaction give: amount (the total actually paid or refunded, as a number), currency (ISO 4217 code), date (YYYY-MM-DD, Singapore time, of the payment), merchant (who was paid, or who refunded), last4 (only the last four digits of the card if the email shows them, else null), direction (debit for money out, credit for money in).
+If it is a transaction give: amount (the total actually paid or refunded, as a number), currency (ISO 4217 code), date (YYYY-MM-DD, Singapore time, of the payment), merchant (the business that was paid or that refunded; when the email names no other business, the sender's brand name), last4 (only the last four digits of the card if the email shows them, else null), direction (debit for money out, credit for money in).
 If it is not a transaction set every other field to null.
 
 ${mailForPrompt(mail, 0)}`;
-    const out = await executeCodex<{
-      is_transaction: boolean; amount: number | null; currency: string | null; date: string | null;
-      merchant: string | null; last4: string | null; direction: 'debit' | 'credit' | null;
-    }>(this.config, prompt, READ_SCHEMA);
+    const out = await this.ask<ReadOutput>(prompt, READ_SCHEMA, 'read');
     const amountCents = out.amount == null ? null : Math.round(Math.abs(out.amount) * 100);
     const last4 = out.last4?.replace(/\D/g, '').slice(-4) || null;
     return {
@@ -114,7 +106,7 @@ ${mailForPrompt(mail, 0)}`;
       date: out.date && /^\d{4}-\d{2}-\d{2}$/.test(out.date) ? out.date : null,
       merchant: out.merchant || null,
       last4: last4 && last4.length === 4 ? last4 : null,
-      direction: out.direction,
+      direction: out.direction === 'debit' || out.direction === 'credit' ? out.direction : null,
     };
   }
 
@@ -128,13 +120,65 @@ ${feedback ? `\nYour previous draft was wrong. Fix these:\n${feedback}\n` : ''}
 ${samples.slice(0, SAMPLES_IN_PROMPT).map(mailForPrompt).join('\n\n')}
 
 Return {"spec": "<the parser JSON as a string>"}.`;
-    const out = await executeCodex<{ spec: string }>(
-      { ...this.config, codexReasoningEffort: this.draftEffort },
-      prompt,
-      DRAFT_SCHEMA,
-    );
+    const out = await this.ask<{ spec: string }>(prompt, DRAFT_SCHEMA, 'draft');
     return JSON.parse(out.spec);
   }
+}
+
+/** Codex, signed in with the app's own CODEX_HOME. */
+export function codexDraftModel(config: CodexConfig, draftEffort = 'medium'): PromptDraftModel {
+  return new PromptDraftModel(`codex:${config.codexModel || DEFAULT_CODEX_MODEL}`, (prompt, schema, purpose) =>
+    executeCodex(purpose === 'draft' ? { ...config, codexReasoningEffort: draftEffort } : config, prompt, schema));
+}
+
+/**
+ * Claude Code in print mode with no tools and no MCP servers: one prompt in, structured JSON out.
+ * Uses whatever sign-in the claude CLI has on this machine.
+ */
+export function claudeCliDraftModel(options: {
+  bin?: string; readModel?: string; draftModel?: string; timeout?: number;
+} = {}): PromptDraftModel {
+  const bin = options.bin || 'claude';
+  const readModel = options.readModel || 'claude-haiku-5-5';
+  const draftModel = options.draftModel || 'claude-sonnet-5-5';
+  const timeout = options.timeout ?? 240_000;
+  return new PromptDraftModel(`claude:${draftModel}`, (prompt, schema, purpose) => new Promise((resolve, reject) => {
+    const child = execFile(bin, [
+      '-p', '--output-format', 'json', '--no-session-persistence', '--strict-mcp-config', '--tools', '',
+      '--model', purpose === 'draft' ? draftModel : readModel, '--json-schema', JSON.stringify(schema),
+    ], { timeout, maxBuffer: 10 * 1024 * 1024 }, (error, stdout) => {
+      if (error) return reject(new Error('CLAUDE_EXEC_FAILED'));
+      try {
+        const out = JSON.parse(stdout) as { is_error?: boolean; structured_output?: unknown };
+        if (out.is_error || out.structured_output == null) return reject(new Error('CLAUDE_NO_OUTPUT'));
+        resolve(out.structured_output as never);
+      } catch {
+        reject(new Error('CLAUDE_PARSE_FAILED'));
+      }
+    });
+    child.stdin?.end(prompt);
+  }));
+}
+
+/** SENDER_PARSER_MODEL=codex (default, the app's Codex sign-in) or claude (the claude CLI). */
+export function draftModelFromEnv(): PromptDraftModel {
+  const timeout = parseInt(process.env.SENDER_PARSER_TIMEOUT || '240000', 10);
+  if ((process.env.SENDER_PARSER_MODEL || 'codex') === 'claude') {
+    return claudeCliDraftModel({
+      bin: process.env.CLAUDE_BIN,
+      readModel: process.env.SENDER_PARSER_READ_MODEL,
+      draftModel: process.env.SENDER_PARSER_DRAFT_MODEL,
+      timeout,
+    });
+  }
+  return codexDraftModel({
+    codexBin: process.env.CODEX_BIN || DEFAULT_CODEX_BIN,
+    codexHome: process.env.CODEX_HOME,
+    codexModel: process.env.CODEX_MODEL || DEFAULT_CODEX_MODEL,
+    codexReasoningEffort: process.env.CODEX_REASONING_EFFORT || 'low',
+    extraConfig: parseCodexExtraConfig(),
+    timeout,
+  }, process.env.SENDER_PARSER_DRAFT_EFFORT || 'medium');
 }
 
 function describeExpectation(e: Omit<SampleExpectation, 'documentHash'>): string {
