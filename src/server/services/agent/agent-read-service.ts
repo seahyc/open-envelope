@@ -1,0 +1,435 @@
+import crypto from 'crypto';
+import type Database from 'better-sqlite3';
+import { logger } from '../../lib/logger.js';
+import { householdIdForMember } from '../../lib/member-identity.js';
+import { DEFAULT_HOUSEHOLD_ID } from '../../lib/tenancy.js';
+import { haversineMeters } from '../context/place-visits.js';
+
+/**
+ * Read-only access for assistants (bots), separate from the web login and from the phone routes.
+ *
+ * `AGENT_READ_TOKENS=name:memberSlug:scope+scope:sha256hex`, comma-separated. The bot sends
+ * `Authorization: Bearer oer.<name>.<secret>`; the server stores only sha256 of that whole string,
+ * so the env file on the server never holds a usable token. Mint one with
+ * `node scripts/mint-agent-token.mjs <name> <member> <scopes>`.
+ *
+ * Scopes:
+ * - `presence`: home / away / travelling / unknown, and how old that is. No coordinates.
+ * - `location`: the last point (coordinates, battery, motion) and recent place visits.
+ * - `finance`: recent transactions, envelopes and a month's budget.
+ * - `events`: the change feed (arrivals, departures, sampled points, answered questions) for a
+ *   durable log such as Switchboard. Carries coordinates, so it implies `location`.
+ *
+ * Every route is GET. Nothing here writes.
+ */
+
+export const AGENT_SCOPES = ['presence', 'location', 'finance', 'events'] as const;
+export type AgentScope = (typeof AGENT_SCOPES)[number];
+
+const AGENT_NAME = /^[a-z][a-z0-9-]{0,23}$/;
+const TOKEN_PREFIX = 'oer';
+const AUTH_FAILURE_MAX = 20;
+const RATE_WINDOW_MS = 60_000;
+
+/** Within this of home counts as home. */
+export const HOME_RADIUS_M = 300;
+/** Further than this from home counts as travelling (another city or country). */
+export const TRAVEL_RADIUS_M = 50_000;
+/** A point older than this says nothing about where YC is now. */
+export const PRESENCE_MAX_AGE_MS = 24 * 3_600_000;
+/** The feed keeps the first point of each window, plus every arrival, departure and motion change. */
+export const POINT_SAMPLE_MS = 15 * 60_000;
+export const EVENTS_PAGE_MAX = 500;
+
+export interface ReadAgent {
+  name: string;
+  memberId: string;
+  householdId: string;
+  scopes: Set<AgentScope>;
+}
+
+export interface ReadResult {
+  status: number;
+  body: Record<string, unknown> | null;
+}
+
+interface PointRow {
+  id: string;
+  lat: number;
+  lng: number;
+  accuracy_m: number | null;
+  recorded_at: number;
+  received_at: number;
+  raw_json: string | null;
+}
+
+interface VisitRow {
+  lat: number;
+  lng: number;
+  arrived_at: number;
+  left_at: number;
+  place_name: string | null;
+}
+
+export interface FeedEvent {
+  cursor: string;
+  id: string;
+  kind: 'location.arrived' | 'location.left' | 'location.point' | 'phone.answer';
+  at: number;
+  recordedAt: number;
+  data: Record<string, unknown>;
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function safeJson(raw: string | null): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const value = JSON.parse(raw) as unknown;
+    return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function clampInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
+/** `<at>.<kind order>.<id>`: the feed is ordered by (at, kind, id), so this resumes exactly. */
+export function encodeCursor(at: number, kindOrder: number, id: string): string {
+  return `${at}.${kindOrder}.${id}`;
+}
+
+export function decodeCursor(raw: string | undefined): { at: number; kind: number; id: string } {
+  if (!raw) return { at: 0, kind: 0, id: '' };
+  const match = raw.match(/^(\d{1,16})\.(\d)\.([A-Za-z0-9_-]{0,64})$/);
+  if (!match) return { at: -1, kind: 0, id: '' };
+  return { at: Number(match[1]), kind: Number(match[2]), id: match[3]! };
+}
+
+export class AgentReadService {
+  private agents = new Map<string, { agent: Omit<ReadAgent, 'householdId'>; digest: Buffer }>();
+  private failures: number[] = [];
+
+  constructor(
+    private db: Database.Database,
+    private now: () => number = Date.now,
+    private home: { lat: number; lng: number } | null = null,
+  ) {}
+
+  static homeFromEnv(env: NodeJS.ProcessEnv = process.env): { lat: number; lng: number } | null {
+    const [lat, lng] = (env.AGENT_HOME || '').split(',').map((part) => Number(part.trim()));
+    if (lat === undefined || lng === undefined || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+    return { lat, lng };
+  }
+
+  bootstrapFromEnv(env: NodeJS.ProcessEnv = process.env): void {
+    for (const part of (env.AGENT_READ_TOKENS || '').split(',').map((item) => item.trim()).filter(Boolean)) {
+      const [name, memberSlug, scopeList, hash] = part.split(':');
+      if (!name || !memberSlug || !scopeList || !hash || !AGENT_NAME.test(name) || !/^[0-9a-f]{64}$/.test(hash)) {
+        logger.warn('Agent read token skipped: expected name:memberSlug:scope+scope:sha256hex');
+        continue;
+      }
+      const scopes = new Set<AgentScope>();
+      for (const scope of scopeList.split('+')) {
+        if ((AGENT_SCOPES as readonly string[]).includes(scope)) scopes.add(scope as AgentScope);
+        else logger.warn('Agent read token: unknown scope ignored', { name, scope });
+      }
+      const member = this.db.prepare(
+        'SELECT id FROM household_members WHERE id = ? OR lower(name) = lower(?)',
+      ).get(memberSlug, memberSlug) as { id: string } | undefined;
+      if (!member) {
+        logger.warn('Agent read token skipped: unknown household member', { name });
+        continue;
+      }
+      this.addAgent(name, member.id, [...scopes], hash);
+    }
+  }
+
+  addAgent(name: string, memberId: string, scopes: AgentScope[], sha256hex: string): void {
+    this.agents.set(name, {
+      agent: { name, memberId, scopes: new Set(scopes) },
+      digest: Buffer.from(sha256hex, 'hex'),
+    });
+  }
+
+  /** Token form `oer.<name>.<secret>`. Throttles after many failures a minute, across all names. */
+  authenticate(authorization: string | null | undefined): ReadAgent | 'throttled' | null {
+    if (this.agents.size === 0) return null;
+    const now = this.now();
+    this.failures = this.failures.filter((at) => now - at < RATE_WINDOW_MS);
+    if (this.failures.length >= AUTH_FAILURE_MAX) return 'throttled';
+    const match = (authorization || '').match(/^Bearer\s+(oer)\.([a-z][a-z0-9-]{0,23})\.(\S{24,200})$/i);
+    const entry = match && match[1]!.toLowerCase() === TOKEN_PREFIX ? this.agents.get(match[2]!) : undefined;
+    const presented = Buffer.from(sha256Hex(`${TOKEN_PREFIX}.${match?.[2] ?? ''}.${match?.[3] ?? ''}`), 'hex');
+    if (!entry || !crypto.timingSafeEqual(presented, entry.digest)) {
+      this.failures.push(now);
+      return null;
+    }
+    const householdId = householdIdForMember(this.db, entry.agent.memberId) ?? DEFAULT_HOUSEHOLD_ID;
+    return { ...entry.agent, householdId };
+  }
+
+  whoami(agent: ReadAgent): ReadResult {
+    return { status: 200, body: { name: agent.name, member: agent.memberId, scopes: [...agent.scopes].sort() } };
+  }
+
+  private lastPoint(memberId: string): PointRow | undefined {
+    return this.db.prepare(`
+      SELECT id, lat, lng, accuracy_m, recorded_at, received_at, raw_json
+      FROM location_points WHERE member_id = ? ORDER BY recorded_at DESC LIMIT 1
+    `).get(memberId) as PointRow | undefined;
+  }
+
+  /** Home is `AGENT_HOME` when set, else the place with the most night-time dwell in 60 days. */
+  homeFor(memberId: string): { lat: number; lng: number; source: 'config' | 'inferred' } | null {
+    if (this.home) return { ...this.home, source: 'config' };
+    const since = this.now() - 60 * 86_400_000;
+    const visits = this.db.prepare(`
+      SELECT lat, lng, arrived_at, left_at, place_name FROM place_visits
+      WHERE member_id = ? AND left_at >= ? ORDER BY arrived_at
+    `).all(memberId, since) as VisitRow[];
+    const clusters: Array<{ lat: number; lng: number; dwell: number }> = [];
+    for (const visit of visits) {
+      const dwell = Math.max(0, visit.left_at - visit.arrived_at);
+      const found = clusters.find((c) => haversineMeters(c, visit) <= HOME_RADIUS_M);
+      if (found) found.dwell += dwell;
+      else clusters.push({ lat: visit.lat, lng: visit.lng, dwell });
+    }
+    clusters.sort((a, b) => b.dwell - a.dwell);
+    const best = clusters[0];
+    // A home needs at least a night's worth of time there.
+    if (!best || best.dwell < 6 * 3_600_000) return null;
+    return { lat: best.lat, lng: best.lng, source: 'inferred' };
+  }
+
+  presence(agent: ReadAgent): ReadResult {
+    if (!agent.scopes.has('presence') && !agent.scopes.has('location')) return { status: 403, body: { error: 'scope' } };
+    const now = this.now();
+    const point = this.lastPoint(agent.memberId);
+    const home = this.homeFor(agent.memberId);
+    let state: 'home' | 'away' | 'travelling' | 'unknown' = 'unknown';
+    let reason = 'no location yet';
+    if (point && now - point.recorded_at > PRESENCE_MAX_AGE_MS) reason = 'last location is over a day old';
+    else if (point && !home) reason = 'home not known yet';
+    else if (point && home) {
+      const distance = haversineMeters(home, point);
+      state = distance <= HOME_RADIUS_M ? 'home' : distance >= TRAVEL_RADIUS_M ? 'travelling' : 'away';
+      reason = home.source === 'config' ? 'distance from AGENT_HOME' : 'distance from the most visited place';
+    }
+    const extra = safeJson(point?.raw_json ?? null);
+    return {
+      status: 200,
+      body: {
+        now,
+        state,
+        reason,
+        lastSeenAt: point?.recorded_at ?? null,
+        ageSeconds: point ? Math.round((now - point.recorded_at) / 1000) : null,
+        motion: extra.motion ?? null,
+      },
+    };
+  }
+
+  location(agent: ReadAgent, query: { hours?: string }): ReadResult {
+    if (!agent.scopes.has('location') && !agent.scopes.has('events')) return { status: 403, body: { error: 'scope' } };
+    const now = this.now();
+    const hours = clampInt(query.hours, 24, 1, 24 * 14);
+    const point = this.lastPoint(agent.memberId);
+    const extra = safeJson(point?.raw_json ?? null);
+    const visits = this.db.prepare(`
+      SELECT lat, lng, arrived_at, left_at, place_name FROM place_visits
+      WHERE member_id = ? AND left_at >= ? ORDER BY arrived_at DESC LIMIT 50
+    `).all(agent.memberId, now - hours * 3_600_000) as VisitRow[];
+    return {
+      status: 200,
+      body: {
+        now,
+        location: point
+          ? {
+              lat: point.lat,
+              lng: point.lng,
+              accuracyM: point.accuracy_m,
+              recordedAt: point.recorded_at,
+              ageSeconds: Math.round((now - point.recorded_at) / 1000),
+              motion: extra.motion ?? null,
+              battery: extra.batt ?? null,
+              network: extra.conn ?? null,
+            }
+          : null,
+        visits: visits.map((v) => ({
+          lat: v.lat, lng: v.lng, arrivedAt: v.arrived_at, leftAt: v.left_at, placeName: v.place_name,
+        })),
+      },
+    };
+  }
+
+  transactions(agent: ReadAgent, query: { days?: string; limit?: string }): ReadResult {
+    if (!agent.scopes.has('finance')) return { status: 403, body: { error: 'scope' } };
+    const days = clampInt(query.days, 7, 1, 366);
+    const limit = clampInt(query.limit, 50, 1, 500);
+    const rows = this.db.prepare(`
+      SELECT t.id, t.timestamp, t.amount_cents, t.currency, t.fx_amount_cents, t.fx_currency,
+             t.merchant_text, t.normalized_merchant, t.state, t.category, a.name AS account, e.name AS envelope
+      FROM transactions t
+      LEFT JOIN accounts a ON a.id = t.account_id
+      LEFT JOIN envelopes e ON e.id = t.envelope_id
+      WHERE t.household_id = ? AND t.timestamp >= ?
+      ORDER BY t.timestamp DESC LIMIT ?
+    `).all(agent.householdId, this.now() - days * 86_400_000, limit) as Array<Record<string, unknown>>;
+    return {
+      status: 200,
+      body: {
+        days,
+        transactions: rows.map((r) => ({
+          id: r.id,
+          at: r.timestamp,
+          amountCents: r.amount_cents,
+          currency: r.currency,
+          fxAmountCents: r.fx_amount_cents,
+          fxCurrency: r.fx_currency,
+          merchant: r.normalized_merchant || r.merchant_text,
+          state: r.state,
+          category: r.category,
+          envelope: r.envelope,
+          account: r.account,
+        })),
+      },
+    };
+  }
+
+  envelopes(agent: ReadAgent): ReadResult {
+    if (!agent.scopes.has('finance')) return { status: 403, body: { error: 'scope' } };
+    const rows = this.db.prepare(
+      'SELECT id, name, owner, monthly_target_cents FROM envelopes WHERE household_id = ? ORDER BY name',
+    ).all(agent.householdId) as Array<{ id: string; name: string; owner: string | null; monthly_target_cents: number | null }>;
+    return {
+      status: 200,
+      body: { envelopes: rows.map((r) => ({ id: r.id, name: r.name, owner: r.owner, monthlyTargetCents: r.monthly_target_cents })) },
+    };
+  }
+
+  /**
+   * The change feed, oldest first, after `cursor`. Ordered by when the server learned of each
+   * event (points by `received_at`, answers by `answered_at`), so a late upload is still delivered.
+   */
+  events(agent: ReadAgent, query: { after?: string; limit?: string }): ReadResult {
+    if (!agent.scopes.has('events')) return { status: 403, body: { error: 'scope' } };
+    const after = decodeCursor(query.after);
+    if (after.at < 0) return { status: 400, body: { error: 'cursor' } };
+    const limit = clampInt(query.limit, 100, 1, EVENTS_PAGE_MAX);
+    const events: FeedEvent[] = [];
+
+    // Points: kind order 0. Sampling drops most points, so scan further than one page.
+    const pointScan = Math.min(limit * 20, 5000);
+    const points = this.db.prepare(`
+      SELECT id, lat, lng, accuracy_m, recorded_at, received_at, raw_json FROM location_points
+      WHERE member_id = ? AND (received_at > ? OR (received_at = ? AND ? = 0 AND id > ?))
+      ORDER BY received_at, id LIMIT ?
+    `).all(agent.memberId, after.at, after.at, after.kind, after.id, pointScan) as PointRow[];
+    const previousOf = this.db.prepare(`
+      SELECT id, lat, lng, accuracy_m, recorded_at, received_at, raw_json FROM location_points
+      WHERE member_id = ? AND (recorded_at < ? OR (recorded_at = ? AND id < ?))
+      ORDER BY recorded_at DESC, id DESC LIMIT 1
+    `);
+    const placeNear = this.db.prepare(`
+      SELECT place_name FROM place_visits
+      WHERE member_id = ? AND place_name IS NOT NULL AND ABS(lat - ?) < 0.002 AND ABS(lng - ?) < 0.002
+      ORDER BY left_at DESC LIMIT 1
+    `);
+    let scannedTo: { at: number; id: string } | null = null;
+    for (const point of points) {
+      scannedTo = { at: point.received_at, id: point.id };
+      const extra = safeJson(point.raw_json);
+      const vis = extra.vis === 'arr' || extra.vis === 'dep' ? extra.vis : null;
+      const previous = previousOf.get(agent.memberId, point.recorded_at, point.recorded_at, point.id) as PointRow | undefined;
+      const prevExtra = safeJson(previous?.raw_json ?? null);
+      const motionChanged = Boolean(extra.motion) && extra.motion !== prevExtra.motion;
+      const newWindow = !previous
+        || Math.floor(previous.recorded_at / POINT_SAMPLE_MS) !== Math.floor(point.recorded_at / POINT_SAMPLE_MS);
+      if (!vis && !motionChanged && !newWindow) continue;
+      const place = (placeNear.get(agent.memberId, point.lat, point.lng) as { place_name: string } | undefined)?.place_name ?? null;
+      events.push({
+        cursor: encodeCursor(point.received_at, 0, point.id),
+        id: `pt-${point.id}`,
+        kind: vis === 'arr' ? 'location.arrived' : vis === 'dep' ? 'location.left' : 'location.point',
+        at: point.received_at,
+        recordedAt: point.recorded_at,
+        data: {
+          lat: point.lat,
+          lng: point.lng,
+          accuracyM: point.accuracy_m,
+          place,
+          motion: extra.motion ?? null,
+          battery: extra.batt ?? null,
+          trigger: extra.t ?? null,
+        },
+      });
+    }
+
+    // Answered questions: kind order 1. Only this agent's own questions, as on the phone routes.
+    const answers = this.db.prepare(`
+      SELECT id, agent, title, body, answered_at, answer_kind, answer_option, answer_text, options_json, place_label, created_at
+      FROM phone_prompts
+      WHERE member_id = ? AND answered_at IS NOT NULL
+        AND (answered_at > ? OR (answered_at = ? AND (? < 1 OR (? = 1 AND id > ?))))
+      ORDER BY answered_at, id LIMIT ?
+    `).all(agent.memberId, after.at, after.at, after.kind, after.kind, after.id, limit) as Array<Record<string, unknown>>;
+    for (const a of answers) {
+      const options = safeJson(`{"o":${(a.options_json as string) || '[]'}}`).o as Array<{ id: string; label: string }> | undefined;
+      const label = options?.find((o) => o.id === a.answer_option)?.label ?? null;
+      events.push({
+        cursor: encodeCursor(a.answered_at as number, 1, a.id as string),
+        id: `ans-${a.id}`,
+        kind: 'phone.answer',
+        at: a.answered_at as number,
+        recordedAt: a.answered_at as number,
+        data: {
+          promptId: a.id,
+          askedBy: a.agent,
+          title: a.title,
+          question: a.body,
+          place: a.place_label,
+          askedAt: a.created_at,
+          answer: { kind: a.answer_kind, option: a.answer_option, optionLabel: label, text: a.answer_text },
+        },
+      });
+    }
+
+    events.sort((x, y) => compareCursor(x.cursor, y.cursor));
+    // Each table was read up to `limit` rows. A table that filled its page may hold more rows
+    // past its last one, so the feed is only complete up to the smaller of those edges.
+    const pointEdge = points.length >= pointScan ? encodeCursor(points[points.length - 1]!.received_at, 0, points[points.length - 1]!.id) : null;
+    const lastAnswer = answers[answers.length - 1];
+    const answerEdge = answers.length >= limit && lastAnswer ? encodeCursor(lastAnswer.answered_at as number, 1, lastAnswer.id as string) : null;
+    const edges = [pointEdge, answerEdge].filter((edge): edge is string => edge !== null);
+    let edge = edges.length > 0 ? edges.reduce((a, b) => (compareCursor(a, b) <= 0 ? a : b)) : null;
+    let page = edge ? events.filter((e) => compareCursor(e.cursor, edge!) <= 0) : events;
+    if (page.length > limit) {
+      page = page.slice(0, limit);
+      edge = page[page.length - 1]!.cursor;
+    }
+    // Without an edge everything up to now was read; points skipped by sampling still move the cursor.
+    let next = edge ?? query.after ?? '';
+    if (!edge) {
+      for (const candidate of [page[page.length - 1]?.cursor, scannedTo ? encodeCursor(scannedTo.at, 0, scannedTo.id) : undefined]) {
+        if (candidate && (!next || compareCursor(candidate, next) > 0)) next = candidate;
+      }
+    }
+    return { status: 200, body: { events: page, next, more: edge !== null } };
+  }
+}
+
+export function compareCursor(a: string, b: string): number {
+  const x = decodeCursor(a);
+  const y = decodeCursor(b);
+  if (x.at !== y.at) return x.at < y.at ? -1 : 1;
+  if (x.kind !== y.kind) return x.kind < y.kind ? -1 : 1;
+  return x.id < y.id ? -1 : x.id > y.id ? 1 : 0;
+}
