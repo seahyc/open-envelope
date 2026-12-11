@@ -32,6 +32,8 @@ export interface TemplateSpec {
   currency?: string | FieldRule;
   /** Fixed merchant name, or a rule capturing it. */
   merchant?: string | FieldRule;
+  /** Optional secondary name (a marketplace seller), kept as the observation's reference, never the merchant. */
+  note?: FieldRule;
   /** Rule capturing the transaction date (and time), or "mail-date" to use the Date header. */
   date?: FieldRule | 'mail-date';
   /** Rule capturing the card's last four digits, when the mail shows them. */
@@ -60,6 +62,8 @@ export interface SampleExpectation {
   /** YYYY-MM-DD in Singapore time. */
   date: string | null;
   merchant: string | null;
+  /** Secondary name the mail gives (a marketplace seller), when there is one. Older reads lack it. */
+  note?: string | null;
   last4: string | null;
   direction: 'debit' | 'credit' | null;
 }
@@ -133,6 +137,7 @@ export function validateSpec(spec: SenderParserSpec): string[] {
       if (!t.merchant.trim()) errors.push(`${label}.merchant empty`);
     } else checkRule(t.merchant, `${label}.merchant`, errors);
     if (t.date !== 'mail-date') checkRule(t.date, `${label}.date`, errors);
+    if (t.note !== undefined) checkRule(t.note, `${label}.note`, errors);
     if (t.last4 !== undefined) checkRule(t.last4, `${label}.last4`, errors);
     if (t.direction !== 'debit' && t.direction !== 'credit') errors.push(`${label}.direction`);
     if (!t.kind || !KINDS.includes(t.kind)) errors.push(`${label}.kind`);
@@ -229,6 +234,8 @@ export function applySpec(spec: SenderParserSpec, mail: MailText): SpecResult {
     if (digits.length >= 4) accountHint = `card-${digits.slice(-4)}`;
   }
 
+  const note = template.note ? (capture(template.note, mail.body) || '').replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+
   if (missing.length > 0) return { status: 'failed', templateId: template.id, missing };
   const credit = template.direction === 'credit';
   return {
@@ -240,6 +247,7 @@ export function applySpec(spec: SenderParserSpec, mail: MailText): SpecResult {
       currency: currency!,
       timestamp: timestamp!,
       merchantText: merchant,
+      ...(note ? { reference: note } : {}),
       kind: template.kind!,
       adapterName: `sender:${spec.sender}`,
       parseConfidence: 0.85,
@@ -287,6 +295,11 @@ export function compareToExpectation(result: SpecResult, expected: SampleExpecta
     if (!(drift <= DAY_MS)) mismatches.push('date');
   }
   if (!expected.merchant || !merchantsAgree(obs.merchantText, expected.merchant)) mismatches.push('merchant');
+  // A note is optional (reads disagree on what counts as one), but a note the parser keeps must be one the
+  // independent read saw. Reads drafted before notes existed carry no note field and skip the check.
+  if (obs.reference && expected.note !== undefined && (!expected.note || !merchantsAgree(obs.reference, expected.note))) {
+    mismatches.push('note');
+  }
   const parsedLast4 = obs.accountHint.startsWith('card-') ? obs.accountHint.slice(5) : null;
   const expectedLast4 = expected.last4?.replace(/\D/g, '').slice(-4) || null;
   if (parsedLast4 !== expectedLast4) mismatches.push('last4');
