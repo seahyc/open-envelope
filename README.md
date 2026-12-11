@@ -448,19 +448,21 @@ Bots (or any script) can read through `/api/agent/*` with their own token, witho
 Mint a token, give the first line to the bot (a 0600 file it alone reads), and append the second to `AGENT_READ_TOKENS` in `.env` (comma-separated). The server keeps only a sha256 of each token.
 
 ```bash
-node scripts/mint-agent-token.mjs mamba alex location+finance+events
+node scripts/mint-agent-token.mjs mamba alex location+finance+events mamba
 # token=oer.mamba.<secret>
-# env=mamba:alex:location+finance+events:<sha256>
+# env=mamba:alex:location+finance+events:<sha256>:mamba
 ```
+
+The optional last field lists the phone agents (names in `PHONE_AGENTS`) whose answered questions the token may read in `/api/agent/events`, joined with `+`. Read-token names and phone agent names are separate, so nothing is inferred from the token's name: without the field the feed carries no `phone.answer` events. To grant it on an existing token, append `:<agent>` to its entry in `AGENT_READ_TOKENS`; the hash does not change.
 
 | Scope | Route | What |
 | --- | --- | --- |
-| any | `GET /api/agent/whoami` | The token's name, member and scopes |
+| any | `GET /api/agent/whoami` | The token's name, member, scopes and the phone agents whose answers it reads |
 | `presence` or `location` | `GET /api/agent/presence` | `home`, `away`, `travelling` (over 50 km from home) or `unknown`, the age of the last point and the motion. No coordinates |
 | `location` | `GET /api/agent/location?hours=24` | The last point (coordinates, battery, motion, network) and place visits in the window |
 | `finance` | `GET /api/agent/transactions?days=7&limit=50` | Transactions with account and envelope names |
 | `finance` | `GET /api/agent/envelopes` | Envelopes and monthly targets |
-| `events` | `GET /api/agent/events?after=<cursor>&limit=100` | Change feed, oldest first: `location.arrived`, `location.left`, `location.point` (first point in each 15 minutes and every motion change) and `phone.answer`. Resume with `next`; `more: true` means read again now |
+| `events` | `GET /api/agent/events?after=<cursor>&limit=100` | Change feed, oldest first: `location.arrived`, `location.left`, `location.point` (first point in each 15 minutes and every motion change) and `phone.answer` (only for the token's listed phone agents). Resume with `next`; `more: true` means read again now |
 
 Home is `AGENT_HOME=lat,lng` when set, otherwise the place with the most time spent in the last 60 days. Twenty failed sign-ins in a minute pause the routes for a minute.
 

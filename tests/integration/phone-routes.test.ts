@@ -39,7 +39,7 @@ describe('phone app and assistant routes', () => {
   const call = (method: string, path: string, headers: Record<string, string>, body?: unknown) =>
     app.request(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const register = () => call('POST', '/api/ingest/phone/register', PHONE, {
-    apnsToken: TOKEN, apnsEnv: 'production', bundleId: 'com.seahyingcong.companion', pushPublicKey: devicePublic(), appVersion: '0.1 (1)',
+    apnsToken: TOKEN, apnsEnv: 'production', bundleId: 'com.example.companion', pushPublicKey: devicePublic(), appVersion: '0.1 (1)',
   });
   const ask = (body: Record<string, unknown> = {}) => call('POST', '/api/ingest/phone/agent/prompts', MAMBA, {
     title: 'Flight check',
@@ -123,7 +123,7 @@ describe('phone app and assistant routes', () => {
 
     expect(pushes).toHaveLength(1);
     const push = pushes[0]!;
-    expect(push).toMatchObject({ token: TOKEN, env: 'production', topic: 'com.seahyingcong.companion', pushType: 'alert' });
+    expect(push).toMatchObject({ token: TOKEN, env: 'production', topic: 'com.example.companion', pushType: 'alert' });
     const wire = JSON.stringify(push.payload);
     expect(wire).not.toContain('SQ322');
     expect(wire).not.toContain('Changi');
