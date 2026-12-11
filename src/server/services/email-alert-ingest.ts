@@ -9,10 +9,11 @@ import {
 } from '../adapters/singapore/bank-alert-extract.js';
 import type { ExtractedAlertFields, LLMProvider } from '../lib/llm-provider.js';
 import type { ObservationKind } from '../../shared/types.js';
+import type { SpecResult } from './sender-parsers/spec.js';
 
 export const ALERT_CONFIDENCE_THRESHOLD = 0.6;
 
-export type EmailAlertMethod = 'patterns' | 'patterns+hint' | 'llm' | 'adapter' | 'unparsed';
+export type EmailAlertMethod = 'patterns' | 'patterns+hint' | 'sender-parser' | 'llm' | 'adapter' | 'unparsed';
 
 export interface EmailAlertResolution {
   observations: ParsedObservation[];
@@ -69,6 +70,8 @@ export async function resolveEmailAlert(
   mimeType: string,
   emailText: string,
   llm: LLMProvider | null,
+  /** The sender's active drafted parser, if any (SenderParserService.parse). */
+  senderParser: ((emailText: string) => SpecResult | null) | null = null,
 ): Promise<EmailAlertResolution> {
   const extracted = extractBankAlert(emailText);
   const patterned = extractionToObservation(extracted, extracted.hintId ? `${extracted.hintId}-alert` : 'bank-alert');
@@ -80,6 +83,20 @@ export async function resolveEmailAlert(
       confidence: extracted.confidence,
       reviewText: null,
     };
+  }
+
+  // A verified parser for this sender comes before the LLM fallback and the review queue.
+  const drafted = senderParser ? senderParser(emailText) : null;
+  if (drafted?.status === 'parsed') {
+    return {
+      observations: [drafted.observation],
+      method: 'sender-parser',
+      confidence: drafted.observation.parseConfidence ?? 0.85,
+      reviewText: null,
+    };
+  }
+  if (drafted?.status === 'not_transaction') {
+    return { observations: [], method: 'sender-parser', confidence: 0.85, reviewText: null };
   }
 
   if (extracted.looksLikeAlert || extracted.confidence >= 0.4) {

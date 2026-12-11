@@ -221,16 +221,18 @@ function extractLast4(text: string): { hint: string; found: boolean } {
   if (/\bpaylah\b/i.test(text)) return { hint: 'paylah', found: true };
   const cardParen = text.match(/card\s*\(\s*-?(\d{4})\s*\)/i) || text.match(/\(\s*-(\d{4})\s*\)/);
   if (cardParen?.[1]) return { hint: `card-${cardParen[1]}`, found: true };
-  const cardEnding = text.match(/card ending(?:\s+in)?\s+([A-Za-z0-9]{4})/i)
-    || text.match(/ending(?:\s+in)?\s+([A-Za-z0-9]{4})/i);
+  // A card's last four are digits (or a mask like "xxxx"), and "ending" is a whole word:
+  // "Sending Refund" is not "ending Refu".
+  const cardEnding = text.match(/\bcard ending(?:\s+in)?\s+(\d{4}|[x*]{4})(?![\w*])/i)
+    || text.match(/\bending(?:\s+in)?\s+(\d{4}|[x*]{4})(?![\w*])/i);
   if (cardEnding?.[1] && /card/i.test(text)) return { hint: `card-${cardEnding[1]}`, found: true };
   const accountDbs = text.match(/account\s+(\d{3}-\d{5}-\d)/i);
   if (accountDbs?.[1]) return { hint: accountDbs[1].replace(/-/g, ''), found: true };
-  const accountEnding = text.match(/account ending\s+(\d{4})/i);
+  const accountEnding = text.match(/\baccount ending\s+(\d{4})\b/i);
   if (accountEnding?.[1]) return { hint: `acct-${accountEnding[1]}`, found: true };
-  const ending = text.match(/ending(?:\s+in)?\s+(\d{4})/i);
+  const ending = text.match(/\bending(?:\s+in)?\s+(\d{4})\b/i);
   if (ending?.[1]) return { hint: `card-${ending[1]}`, found: true };
-  const stars = text.match(/\*{4,}(\d{4})/);
+  const stars = text.match(/(?:\*|x|•){4,}\s?(\d{4})\b/i);
   if (stars?.[1]) return { hint: `card-${stars[1]}`, found: true };
   return { hint: 'unknown', found: false };
 }

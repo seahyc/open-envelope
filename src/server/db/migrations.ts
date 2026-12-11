@@ -999,6 +999,39 @@ export const migrations: Migration[] = [
         FOREIGN KEY (member_id) REFERENCES household_members(id)
       );
     `,
+  },  {
+    // Parsers for senders OE has no adapter for (receipts, wallets, remittance). An LLM drafts the spec
+    // (regexes per mail template); it goes active only after reproducing every queued sample of that
+    // sender. sender_parser_samples keeps the independent read each sample was checked against.
+    version: 24,
+    name: 'sender_parsers',
+    up: `
+      CREATE TABLE IF NOT EXISTS sender_parsers (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        spec TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('draft', 'active', 'rejected', 'retired')),
+        drafted_by TEXT,
+        samples_total INTEGER NOT NULL DEFAULT 0,
+        samples_passed INTEGER NOT NULL DEFAULT 0,
+        failures TEXT,
+        created_at INTEGER NOT NULL,
+        activated_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_sender_parsers_sender ON sender_parsers(household_id, sender, status);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_sender_parsers_active
+        ON sender_parsers(household_id, sender) WHERE status = 'active';
+      CREATE TABLE IF NOT EXISTS sender_parser_samples (
+        parser_id TEXT NOT NULL,
+        document_hash TEXT NOT NULL,
+        expectation TEXT NOT NULL,
+        passed INTEGER NOT NULL,
+        mismatches TEXT,
+        PRIMARY KEY (parser_id, document_hash),
+        FOREIGN KEY (parser_id) REFERENCES sender_parsers(id)
+      );
+    `,
   },
 ];
 
