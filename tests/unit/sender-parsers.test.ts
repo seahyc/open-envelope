@@ -149,6 +149,44 @@ describe('sender parser spec', () => {
   });
 });
 
+describe('marketplace orders', () => {
+  const ORDER = [
+    'From: Shop Hub <orders@mail.shophub.example>',
+    'Subject: Payment confirmed for your order',
+    'Date: Thu, 10 Dec 2026 12:05:00 +0800',
+    '',
+    'Sold by Tiny Gadgets Store. Order total S$ 23.90. Paid on 10 Dec 2026 11:52.',
+  ].join('\n');
+  const MARKET: SenderParserSpec = {
+    sender: 'shophub.example',
+    templates: [{
+      id: 'paid', subject: 'payment confirmed', transaction: true,
+      amount: { pattern: 'Order total S\\$ ([\\d,]+\\.\\d{2})' }, currency: 'SGD', merchant: 'Shop Hub',
+      note: { pattern: 'Sold by (.+?)\\.' },
+      date: { pattern: 'Paid on (\\d{1,2} \\w{3} \\d{4} \\d{1,2}:\\d{2})' }, direction: 'debit', kind: 'purchase',
+    }],
+  };
+
+  it('keeps the brand as merchant and the seller as the reference', () => {
+    expect(validateSpec(MARKET)).toEqual([]);
+    const result = applySpec(MARKET, mailText(ORDER));
+    expect(result.status).toBe('parsed');
+    if (result.status !== 'parsed') return;
+    expect(result.observation.merchantText).toBe('Shop Hub');
+    expect(result.observation.reference).toBe('Tiny Gadgets Store');
+    const read: SampleExpectation = {
+      documentHash: 'h', isTransaction: true, amountCents: 2390, currency: 'SGD', date: '2026-12-10',
+      merchant: 'Shop Hub', note: 'Tiny Gadgets Store', last4: null, direction: 'debit',
+    };
+    expect(compareToExpectation(result, read)).toEqual([]);
+    expect(compareToExpectation(result, { ...read, merchant: 'Tiny Gadgets Store' })).toEqual(['merchant']);
+    expect(compareToExpectation(result, { ...read, note: null })).toEqual(['note']);
+    const noNote = applySpec({ ...MARKET, templates: [{ ...MARKET.templates[0]!, note: undefined }] }, mailText(ORDER));
+    expect(compareToExpectation(noNote, read)).toEqual([]);
+    expect(compareToExpectation(noNote, { ...read, note: undefined })).toEqual([]);
+  });
+});
+
 describe('captured dates', () => {
   it('reads day-first dates with ordinals and month-first dates', () => {
     expect(parseCapturedDate('2nd Oct, 2026 12:08 AM')).toBe(singaporeWallTimeToUtcMs(2026, 9, 2, 0, 8));
