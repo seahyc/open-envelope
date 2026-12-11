@@ -8,10 +8,15 @@ import { haversineMeters } from '../context/place-visits.js';
 /**
  * Read-only access for assistants (bots), separate from the web login and from the phone routes.
  *
- * `AGENT_READ_TOKENS=name:memberSlug:scope+scope:sha256hex`, comma-separated. The bot sends
- * `Authorization: Bearer oer.<name>.<secret>`; the server stores only sha256 of that whole string,
- * so the env file on the server never holds a usable token. Mint one with
- * `node scripts/mint-agent-token.mjs <name> <member> <scopes>`.
+ * `AGENT_READ_TOKENS=name:memberSlug:scope+scope:sha256hex[:asker+asker]`, comma-separated. The bot
+ * sends `Authorization: Bearer oer.<name>.<secret>`; the server stores only sha256 of that whole
+ * string, so the env file on the server never holds a usable token. Mint one with
+ * `node scripts/mint-agent-token.mjs <name> <member> <scopes> [asker+asker]`.
+ *
+ * `asker+asker` lists the phone agents (the `<name>` in `PHONE_AGENTS` / `agent.<name>.<secret>`)
+ * whose answered questions this token may read in the feed. Read-token names and phone agent names
+ * are separate namespaces, so this is never inferred from the token name. Left out, the token sees
+ * no answered questions.
  *
  * Scopes:
  * - `presence`: home / away / travelling / unknown, and how old that is. No coordinates.
@@ -46,6 +51,8 @@ export interface ReadAgent {
   memberId: string;
   householdId: string;
   scopes: Set<AgentScope>;
+  /** Phone agents whose answered questions this token may read. Empty: none. */
+  promptAgents: Set<string>;
 }
 
 export interface ReadResult {
@@ -131,10 +138,16 @@ export class AgentReadService {
 
   bootstrapFromEnv(env: NodeJS.ProcessEnv = process.env): void {
     for (const part of (env.AGENT_READ_TOKENS || '').split(',').map((item) => item.trim()).filter(Boolean)) {
-      const [name, memberSlug, scopeList, hash] = part.split(':');
-      if (!name || !memberSlug || !scopeList || !hash || !AGENT_NAME.test(name) || !/^[0-9a-f]{64}$/.test(hash)) {
-        logger.warn('Agent read token skipped: expected name:memberSlug:scope+scope:sha256hex');
+      const [name, memberSlug, scopeList, hash, askerList, ...extra] = part.split(':');
+      if (!name || !memberSlug || !scopeList || !hash || !AGENT_NAME.test(name) || !/^[0-9a-f]{64}$/.test(hash)
+        || extra.length > 0) {
+        logger.warn('Agent read token skipped: expected name:memberSlug:scope+scope:sha256hex[:asker+asker]');
         continue;
+      }
+      const promptAgents: string[] = [];
+      for (const asker of (askerList || '').split('+').filter(Boolean)) {
+        if (AGENT_NAME.test(asker)) promptAgents.push(asker);
+        else logger.warn('Agent read token: invalid phone agent name ignored', { name });
       }
       const scopes = new Set<AgentScope>();
       for (const scope of scopeList.split('+')) {
@@ -148,13 +161,13 @@ export class AgentReadService {
         logger.warn('Agent read token skipped: unknown household member', { name });
         continue;
       }
-      this.addAgent(name, member.id, [...scopes], hash);
+      this.addAgent(name, member.id, [...scopes], hash, promptAgents);
     }
   }
 
-  addAgent(name: string, memberId: string, scopes: AgentScope[], sha256hex: string): void {
+  addAgent(name: string, memberId: string, scopes: AgentScope[], sha256hex: string, promptAgents: string[] = []): void {
     this.agents.set(name, {
-      agent: { name, memberId, scopes: new Set(scopes) },
+      agent: { name, memberId, scopes: new Set(scopes), promptAgents: new Set(promptAgents) },
       digest: Buffer.from(sha256hex, 'hex'),
     });
   }
@@ -177,7 +190,10 @@ export class AgentReadService {
   }
 
   whoami(agent: ReadAgent): ReadResult {
-    return { status: 200, body: { name: agent.name, member: agent.memberId, scopes: [...agent.scopes].sort() } };
+    return {
+      status: 200,
+      body: { name: agent.name, member: agent.memberId, scopes: [...agent.scopes].sort(), promptAgents: [...agent.promptAgents].sort() },
+    };
   }
 
   private lastPoint(memberId: string): PointRow | undefined {
@@ -373,14 +389,16 @@ export class AgentReadService {
       });
     }
 
-    // Answered questions: kind order 1. Only this agent's own questions, as on the phone routes.
-    const answers = this.db.prepare(`
+    // Answered questions: kind order 1. Only questions asked by the phone agents this token lists
+    // (`promptAgents`), so one assistant does not read another's questions and answers.
+    const askers = [...agent.promptAgents];
+    const answers = askers.length === 0 ? [] : this.db.prepare(`
       SELECT id, agent, title, body, answered_at, answer_kind, answer_option, answer_text, options_json, place_label, created_at
       FROM phone_prompts
-      WHERE member_id = ? AND answered_at IS NOT NULL
+      WHERE member_id = ? AND agent IN (${askers.map(() => '?').join(', ')}) AND answered_at IS NOT NULL
         AND (answered_at > ? OR (answered_at = ? AND (? < 1 OR (? = 1 AND id > ?))))
       ORDER BY answered_at, id LIMIT ?
-    `).all(agent.memberId, after.at, after.at, after.kind, after.kind, after.id, limit) as Array<Record<string, unknown>>;
+    `).all(agent.memberId, ...askers, after.at, after.at, after.kind, after.kind, after.id, limit) as Array<Record<string, unknown>>;
     for (const a of answers) {
       const options = safeJson(`{"o":${(a.options_json as string) || '[]'}}`).o as Array<{ id: string; label: string }> | undefined;
       const label = options?.find((o) => o.id === a.answer_option)?.label ?? null;

@@ -9,6 +9,36 @@ on:
       - main
 
 jobs:
+  # The repository is public: a new commit must not carry a personal or work address.
+  # Only GitHub noreply addresses are accepted. Checks the pull request's own commits only,
+  # so older history on main is left as it is.
+  commit-emails:
+    name: Commit emails are GitHub noreply addresses
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # reads the pull request's commits
+
+      - name: Check author and committer emails
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          bad="$(git log --format='%h %ae%n%h %ce' "$BASE..$HEAD" | grep -vE ' ([^ ]+@users\.noreply\.github\.com|noreply@github\.com)$' || true)"
+          if [ -n "$bad" ]; then
+            echo "::error::commits with a non-noreply author or committer email (set git config user.email to your GitHub noreply address and amend):"
+            echo "$bad" | cut -d' ' -f1 | sort -u
+            exit 1
+          fi
+
   test:
     name: Test and Build
     runs-on: ubuntu-latest

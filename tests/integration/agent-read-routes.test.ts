@@ -8,6 +8,8 @@ import { AgentReadService } from '../../src/server/services/agent/agent-read-ser
 
 const MAMBA_TOKEN = `oer.mamba.${'m'.repeat(43)}`;
 const CHRIS_TOKEN = `oer.chris.${'c'.repeat(43)}`;
+const WORK_TOKEN = `oer.work.${'w'.repeat(43)}`;
+const LEGACY_TOKEN = `oer.legacy.${'l'.repeat(43)}`;
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
 // 11 Dec 2026, 10:00 SGT
@@ -36,13 +38,16 @@ describe('read-only assistant routes', () => {
     db = new Database(':memory:');
     runMigrations(db, { quiet: true });
     db.prepare("INSERT OR IGNORE INTO households (id, name, created_at) VALUES ('hh-1', 'Home', ?)").run(START);
-    db.prepare("INSERT INTO household_members (id, name, email, created_at, household_id) VALUES ('alex', 'Ying Cong', 'a@example.com', ?, 'hh-1')").run(START);
+    db.prepare("INSERT INTO household_members (id, name, email, created_at, household_id) VALUES ('alex', 'Alex', 'a@example.com', ?, 'hh-1')").run(START);
     db.prepare("INSERT INTO location_devices (id, member_id, secret_salt, secret_hash, created_at) VALUES ('yc-iphone', 'alex', 's', 'h', ?)").run(START);
     const service = new AgentReadService(db, () => now, HOME);
     service.bootstrapFromEnv({
       AGENT_READ_TOKENS: [
-        `mamba:alex:location+finance+events:${sha(MAMBA_TOKEN)}`,
-        `chris:Ying Cong:presence:${sha(CHRIS_TOKEN)}`,
+        `mamba:alex:location+finance+events:${sha(MAMBA_TOKEN)}:mamba`,
+        `chris:Alex:presence:${sha(CHRIS_TOKEN)}`,
+        `work:alex:events:${sha(WORK_TOKEN)}:chris`,
+        // Entry from before the asker field: still valid, sees no answered questions.
+        `legacy:alex:events:${sha(LEGACY_TOKEN)}`,
         'bad:alex:presence:not-a-hash',
         `ghost:nobody:presence:${sha('x')}`,
       ].join(','),
@@ -60,7 +65,8 @@ describe('read-only assistant routes', () => {
     expect((await get('/api/agent/whoami', `oer.mamba.${'c'.repeat(43)}`)).status).toBe(401);
     expect((await get('/api/agent/whoami', `agent.mamba.${'m'.repeat(43)}`)).status).toBe(401);
     const who = await (await get('/api/agent/whoami', CHRIS_TOKEN)).json();
-    expect(who).toEqual({ name: 'chris', member: 'alex', scopes: ['presence'] });
+    expect(who).toEqual({ name: 'chris', member: 'alex', scopes: ['presence'], promptAgents: [] });
+    expect((await (await get('/api/agent/whoami', WORK_TOKEN)).json()).promptAgents).toEqual(['chris']);
   });
 
   it('throttles after many failures', async () => {
@@ -133,5 +139,19 @@ describe('read-only assistant routes', () => {
     const late = await (await get(`/api/agent/events?after=${rest.next}`, MAMBA_TOKEN)).json();
     expect(late.events.map((e: { kind: string }) => e.kind)).toEqual(['location.point']);
     expect((await get('/api/agent/events?after=garbage', MAMBA_TOKEN)).status).toBe(400);
+  });
+
+  it('feeds only answers to questions from the phone agents the token lists', async () => {
+    const prompt = db.prepare(`INSERT INTO phone_prompts (id, household_id, member_id, device_id, agent, body, options_json, status, created_at, expires_at, updated_at, answered_at, answer_kind, answer_text)
+      VALUES (?, 'hh-1', 'alex', 'yc-iphone', ?, ?, '[]', 'answered', ?, ?, ?, ?, 'text', ?)`);
+    prompt.run('qc', 'chris', 'Which client meeting?', START, START + 240 * MIN, START + 5 * MIN, START + 5 * MIN, 'the 3pm one');
+    prompt.run('qm', 'mamba', 'Dinner at home?', START, START + 240 * MIN, START + 6 * MIN, START + 6 * MIN, 'yes');
+    const answersFor = async (token: string) => ((await (await get('/api/agent/events', token)).json()).events as Array<{ kind: string; data: { askedBy: string; promptId: string } }>)
+      .filter((e) => e.kind === 'phone.answer')
+      .map((e) => `${e.data.askedBy}:${e.data.promptId}`);
+
+    expect(await answersFor(MAMBA_TOKEN)).toEqual(['mamba:qm']);
+    expect(await answersFor(WORK_TOKEN)).toEqual(['chris:qc']);
+    expect(await answersFor(LEGACY_TOKEN)).toEqual([]);
   });
 });
