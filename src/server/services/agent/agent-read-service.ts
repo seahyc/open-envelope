@@ -6,7 +6,7 @@ import { DEFAULT_HOUSEHOLD_ID } from '../../lib/tenancy.js';
 import { haversineMeters } from '../context/place-visits.js';
 
 /**
- * Read-only access for assistants (bots), separate from the web login and from the phone routes.
+ * Access for assistants (bots), separate from the web login and from the phone routes.
  *
  * `AGENT_READ_TOKENS=name:memberSlug:scope+scope:sha256hex[:asker+asker]`, comma-separated. The bot
  * sends `Authorization: Bearer oer.<name>.<secret>`; the server stores only sha256 of that whole
@@ -22,13 +22,13 @@ import { haversineMeters } from '../context/place-visits.js';
  * - `presence`: home / away / travelling / unknown, and how old that is. No coordinates.
  * - `location`: the last point (coordinates, battery, motion) and recent place visits.
  * - `finance`: recent transactions, envelopes and a month's budget.
- * - `events`: the change feed (arrivals, departures, sampled points, answered questions) for a
- *   durable log such as Switchboard. Carries coordinates, so it implies `location`.
- *
- * Every route is GET. Nothing here writes.
+ * - `events`: the change feed (arrivals, departures, sampled points, answered questions, logged
+ *   training) for a durable log such as Switchboard. Carries coordinates, so it implies `location`.
+ * - `fitness`: training sets, workouts, body metrics, the athlete profile and plan
+ *   (fitness-service.ts). `fitness-write` also writes them. The only scope that writes.
  */
 
-export const AGENT_SCOPES = ['presence', 'location', 'finance', 'events'] as const;
+export const AGENT_SCOPES = ['presence', 'location', 'finance', 'events', 'fitness', 'fitness-write'] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 
 const AGENT_NAME = /^[a-z][a-z0-9-]{0,23}$/;
@@ -81,7 +81,7 @@ interface VisitRow {
 export interface FeedEvent {
   cursor: string;
   id: string;
-  kind: 'location.arrived' | 'location.left' | 'location.point' | 'phone.answer';
+  kind: 'location.arrived' | 'location.left' | 'location.point' | 'phone.answer' | 'fitness.set' | 'fitness.workout';
   at: number;
   recordedAt: number;
   data: Record<string, unknown>;
@@ -420,13 +420,54 @@ export class AgentReadService {
       });
     }
 
+    // Logged training: sets (kind order 2) and workouts (3), when they were written.
+    const afterKind = (k: number) => `(created_at > ? OR (created_at = ? AND (? < ${k} OR (? = ${k} AND id > ?))))`;
+    const sets = this.db.prepare(`
+      SELECT id, created_at, performed_on, performed_at, exercise, gym, weight_kg, reps, rir, source FROM fitness_sets
+      WHERE member_id = ? AND ${afterKind(2)} ORDER BY created_at, id LIMIT ?
+    `).all(agent.memberId, after.at, after.at, after.kind, after.kind, after.id, limit) as Array<Record<string, unknown>>;
+    for (const s of sets) {
+      events.push({
+        cursor: encodeCursor(s.created_at as number, 2, s.id as string),
+        id: `set-${s.id}`,
+        kind: 'fitness.set',
+        at: s.created_at as number,
+        recordedAt: (s.performed_at as number | null) ?? (s.created_at as number),
+        data: {
+          performedOn: s.performed_on, exercise: s.exercise, gym: s.gym, weightKg: s.weight_kg,
+          reps: s.reps, rir: s.rir, source: s.source,
+        },
+      });
+    }
+    const workouts = this.db.prepare(`
+      SELECT id, created_at, started_at, ended_at, activity, gym, energy_kcal, distance_m, source FROM fitness_workouts
+      WHERE member_id = ? AND ${afterKind(3)} ORDER BY created_at, id LIMIT ?
+    `).all(agent.memberId, after.at, after.at, after.kind, after.kind, after.id, limit) as Array<Record<string, unknown>>;
+    for (const w of workouts) {
+      events.push({
+        cursor: encodeCursor(w.created_at as number, 3, w.id as string),
+        id: `wo-${w.id}`,
+        kind: 'fitness.workout',
+        at: w.created_at as number,
+        recordedAt: w.started_at as number,
+        data: {
+          startedAt: w.started_at, endedAt: w.ended_at, activity: w.activity, gym: w.gym,
+          energyKcal: w.energy_kcal, distanceM: w.distance_m, source: w.source,
+        },
+      });
+    }
+
     events.sort((x, y) => compareCursor(x.cursor, y.cursor));
     // Each table was read up to `limit` rows. A table that filled its page may hold more rows
-    // past its last one, so the feed is only complete up to the smaller of those edges.
+    // past its last one, so the feed is only complete up to the smallest of those edges.
     const pointEdge = points.length >= pointScan ? encodeCursor(points[points.length - 1]!.received_at, 0, points[points.length - 1]!.id) : null;
     const lastAnswer = answers[answers.length - 1];
     const answerEdge = answers.length >= limit && lastAnswer ? encodeCursor(lastAnswer.answered_at as number, 1, lastAnswer.id as string) : null;
-    const edges = [pointEdge, answerEdge].filter((edge): edge is string => edge !== null);
+    const lastSet = sets[sets.length - 1];
+    const setEdge = sets.length >= limit && lastSet ? encodeCursor(lastSet.created_at as number, 2, lastSet.id as string) : null;
+    const lastWorkout = workouts[workouts.length - 1];
+    const workoutEdge = workouts.length >= limit && lastWorkout ? encodeCursor(lastWorkout.created_at as number, 3, lastWorkout.id as string) : null;
+    const edges = [pointEdge, answerEdge, setEdge, workoutEdge].filter((edge): edge is string => edge !== null);
     let edge = edges.length > 0 ? edges.reduce((a, b) => (compareCursor(a, b) <= 0 ? a : b)) : null;
     let page = edge ? events.filter((e) => compareCursor(e.cursor, edge!) <= 0) : events;
     if (page.length > limit) {

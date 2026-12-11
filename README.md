@@ -443,7 +443,7 @@ curl -sS https://open-envelope.example.com/api/ingest/phone/agent/prompts \
 
 ### Read-only access for assistants
 
-Bots (or any script) can read through `/api/agent/*` with their own token, without the web login. Every route is GET; nothing writes.
+Bots (or any script) can read through `/api/agent/*` with their own token, without the web login. Every route reads, except the fitness writes, which need the `fitness-write` scope.
 
 Mint a token, give the first line to the bot (a 0600 file it alone reads), and append the second to `AGENT_READ_TOKENS` in `.env` (comma-separated). The server keeps only a sha256 of each token.
 
@@ -462,7 +462,17 @@ The optional last field lists the phone agents (names in `PHONE_AGENTS`) whose a
 | `location` | `GET /api/agent/location?hours=24` | The last point (coordinates, battery, motion, network) and place visits in the window |
 | `finance` | `GET /api/agent/transactions?days=7&limit=50` | Transactions with account and envelope names |
 | `finance` | `GET /api/agent/envelopes` | Envelopes and monthly targets |
-| `events` | `GET /api/agent/events?after=<cursor>&limit=100` | Change feed, oldest first: `location.arrived`, `location.left`, `location.point` (first point in each 15 minutes and every motion change) and `phone.answer` (only for the token's listed phone agents). Resume with `next`; `more: true` means read again now |
+| `events` | `GET /api/agent/events?after=<cursor>&limit=100` | Change feed, oldest first: `location.arrived`, `location.left`, `location.point` (first point in each 15 minutes and every motion change), `phone.answer` (only for the token's listed phone agents), and logged training (`fitness.set`, `fitness.workout`). Resume with `next`; `more: true` means read again now |
+| `fitness` | `GET /api/agent/fitness/summary?days=60` | Profile, gym calibrations, planned sessions, days trained, the latest set per exercise, latest body metrics |
+| `fitness` | `GET /api/agent/fitness/sets?days=90&exercise=squat` | Sets, newest first |
+| `fitness` | `GET /api/agent/fitness/workouts?days=90` / `GET /api/agent/fitness/body?metric=bodyweight_kg` | Workouts (gym or Health) and body metrics |
+| `fitness-write` | `POST /api/agent/fitness/sets` | `{"sets": [{exercise, weightKg, reps, performedOn or performedAt, gym?, rir?, notes?, sourceRef?}]}` |
+| `fitness-write` | `POST /api/agent/fitness/workouts` | `{"workouts": [{activity, startedAt, endedAt?, gym?, energyKcal?, distanceM?, avgHr?, sourceRef?}]}` |
+| `fitness-write` | `POST /api/agent/fitness/body` | `{"metrics": [{metric, value, unit, measuredAt, sourceRef?}]}` |
+| `fitness-write` | `PUT /api/agent/fitness/profile` | `{"fields": {goal, training_age, injuries, …}}`; `null` removes a key |
+| `fitness-write` | `PUT /api/agent/fitness/gyms` / `PUT /api/agent/fitness/plan` | A gym's calibration for an exercise (`factor`, `incrementKg`); planned session dates (replaces `from`..`to`) |
+
+Writes are idempotent: `source` (the token's name, or the body's `source`) and `sourceRef` are unique per member, so a retried write or a re-run migration inserts nothing twice. A list is all or nothing: one bad item and nothing is written (400 with the reason).
 
 Home is `AGENT_HOME=lat,lng` when set, otherwise the place with the most time spent in the last 60 days. Twenty failed sign-ins in a minute pause the routes for a minute.
 

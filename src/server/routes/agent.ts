@@ -1,26 +1,40 @@
 import type { Context, Hono } from 'hono';
 import { runWithHouseholdAsync } from '../lib/tenancy.js';
 import type { AgentReadService, ReadAgent, ReadResult } from '../services/agent/agent-read-service.js';
+import type { FitnessService } from '../services/agent/fitness-service.js';
+
+const MAX_BODY = 256 * 1024;
 
 /**
- * Read-only routes for assistants, under `/api/agent/`. They bypass the web login and check
+ * Routes for assistants, under `/api/agent/`. All read, except the fitness writes (scope `fitness-write`). They bypass the web login and check
  * their own `Bearer oer.<name>.<secret>` token, so keep this path OFF the Cloudflare Access bypass:
  * bots reach it on the server itself (127.0.0.1), and from outside Access still asks for a login.
  */
 export function registerAgentReadRoutes(
   app: Hono<{ Variables: { authUser: string; householdId: string } }>,
-  deps: { agentRead: AgentReadService },
+  deps: { agentRead: AgentReadService; fitness?: FitnessService },
 ): void {
-  const { agentRead } = deps;
+  const { agentRead, fitness } = deps;
 
-  const withAgent = async (c: Context, fn: (agent: ReadAgent) => ReadResult) => {
+  /** The caller's agent, or the response that refuses it. */
+  const authenticate = (c: Context): ReadAgent | Response => {
     c.header('Cache-Control', 'no-store');
     const agent = agentRead.authenticate(c.req.header('Authorization'));
     if (agent === 'throttled') return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
     if (!agent) return new Response(null, { status: 401 });
+    return agent;
+  };
+
+  const respond = async (c: Context, agent: ReadAgent, fn: (agent: ReadAgent) => ReadResult) => {
     const result = await runWithHouseholdAsync(agent.householdId, async () => fn(agent));
     if (result.body == null) return new Response(null, { status: result.status });
     return c.json(result.body, result.status as 200);
+  };
+
+  const withAgent = async (c: Context, fn: (agent: ReadAgent) => ReadResult) => {
+    const agent = authenticate(c);
+    if (agent instanceof Response) return agent;
+    return respond(c, agent, fn);
   };
 
   app.get('/api/agent/whoami', (c) => withAgent(c, (agent) => agentRead.whoami(agent)));
@@ -31,4 +45,40 @@ export function registerAgentReadRoutes(
   app.get('/api/agent/envelopes', (c) => withAgent(c, (agent) => agentRead.envelopes(agent)));
   app.get('/api/agent/events', (c) =>
     withAgent(c, (agent) => agentRead.events(agent, { after: c.req.query('after'), limit: c.req.query('limit') })));
+
+  if (!fitness) return;
+
+  /** A write: authenticate before reading the body, which is JSON and bounded. */
+  const withBody = async (c: Context, fn: (agent: ReadAgent, body: unknown) => ReadResult) => {
+    const agent = authenticate(c);
+    if (agent instanceof Response) return agent;
+    const declared = Number(c.req.header('content-length'));
+    if (Number.isFinite(declared) && declared > MAX_BODY) return new Response(null, { status: 413 });
+    const raw = await c.req.arrayBuffer();
+    if (raw.byteLength > MAX_BODY) return new Response(null, { status: 413 });
+    let body: unknown;
+    try {
+      body = JSON.parse(Buffer.from(raw).toString('utf8'));
+    } catch {
+      return c.json({ error: 'body must be JSON' }, 400);
+    }
+    return respond(c, agent, (a) => fn(a, body));
+  };
+
+  app.get('/api/agent/fitness/summary', (c) => withAgent(c, (agent) => fitness.summary(agent, { days: c.req.query('days') })));
+  app.get('/api/agent/fitness/sets', (c) => withAgent(c, (agent) => fitness.sets(agent, {
+    days: c.req.query('days'), exercise: c.req.query('exercise'), limit: c.req.query('limit'),
+  })));
+  app.get('/api/agent/fitness/workouts', (c) => withAgent(c, (agent) => fitness.workouts(agent, {
+    days: c.req.query('days'), limit: c.req.query('limit'),
+  })));
+  app.get('/api/agent/fitness/body', (c) => withAgent(c, (agent) => fitness.body(agent, {
+    days: c.req.query('days'), metric: c.req.query('metric'),
+  })));
+  app.post('/api/agent/fitness/sets', (c) => withBody(c, (agent, body) => fitness.logSets(agent, body)));
+  app.post('/api/agent/fitness/workouts', (c) => withBody(c, (agent, body) => fitness.logWorkouts(agent, body)));
+  app.post('/api/agent/fitness/body', (c) => withBody(c, (agent, body) => fitness.logBody(agent, body)));
+  app.put('/api/agent/fitness/profile', (c) => withBody(c, (agent, body) => fitness.setProfile(agent, body)));
+  app.put('/api/agent/fitness/gyms', (c) => withBody(c, (agent, body) => fitness.setGym(agent, body)));
+  app.put('/api/agent/fitness/plan', (c) => withBody(c, (agent, body) => fitness.setPlan(agent, body)));
 }
