@@ -174,6 +174,16 @@ const agentRead = new AgentReadService(db, () => Date.now(), AgentReadService.ho
 agentRead.bootstrapFromEnv();
 phoneService.readers = (memberId) => agentRead.consumersFor(memberId);
 phoneService.homeFor = (memberId) => agentRead.homeFor(memberId);
+phoneService.money = (householdId) => {
+  const { flow, runway, currency, places } = cfoService.snapshot(householdId);
+  const month = flow.months.at(-1);
+  if (!month) return null;
+  const latest = places.reduce((at, place) => Math.max(at, place.latestTransactionAt ?? 0), 0);
+  return {
+    month: month.month, spentCents: month.outCents, inCents: month.inCents, currency,
+    runwayMonths: runway.months, asOf: latest || null,
+  };
+};
 calendarPoll.bootstrapFromEnv();
 
 if (!process.env.VITEST) {

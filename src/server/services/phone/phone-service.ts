@@ -8,6 +8,7 @@ import { verifySecret } from '../../lib/sealed-secret.js';
 import { DEFAULT_HOUSEHOLD_ID } from '../../lib/tenancy.js';
 import { parseBasic } from '../context/location-ingest.js';
 import { haversineMeters } from '../context/place-visits.js';
+import { HOUSEHOLD_READER, today, type Money } from '../personal/today.js';
 import { ObservationService, SAMPLES_MAX } from '../personal/observations.js';
 import { SHARE_LEVELS, SharingService, type ShareKind, type ShareLevel } from '../personal/sharing.js';
 import type { ApnsEnv, ApnsTransport } from './apns.js';
@@ -129,6 +130,7 @@ export class PhoneService {
   /** Readers of a member's data besides phone agents (the read tokens), and the home they imply. */
   readers: (memberId: string) => Array<{ name: string; scopes: string[] }> = () => [];
   homeFor: (memberId: string) => { lat: number; lng: number } | null = () => null;
+  money: (householdId: string) => Money | null = () => null;
   dailyBudget: number;
   tzOffsetMinutes: number;
   defaultTopic: string | null;
@@ -415,6 +417,17 @@ export class PhoneService {
 
   // ------------------------------------------------------- the person's own data
 
+  /** The person's own day, for the app's first screen. */
+  today(device: DeviceRow): PhoneResult {
+    return {
+      status: 200,
+      body: today({
+        db: this.db, sharing: this.sharing, now: this.now(), tzOffsetMinutes: this.tzOffsetMinutes,
+        homeFor: this.homeFor, money: this.money,
+      }, device.member_id, device.household_id),
+    };
+  }
+
   /** Health samples from the person's own phone. */
   health(device: DeviceRow, body: unknown): PhoneResult {
     const samples = (body as { samples?: unknown } | null)?.samples;
@@ -433,6 +446,10 @@ export class PhoneService {
       if (agent.memberId !== member) continue;
       const set = scopes.get(agent.name) ?? new Set<string>();
       scopes.set(agent.name, set.add('questions'));
+    }
+    // The rest of the household is a reader too: it sees this person on their Today screen.
+    if (this.db.prepare('SELECT 1 FROM household_members WHERE household_id = ? AND id != ?').get(device.household_id, member)) {
+      scopes.set(HOUSEHOLD_READER, new Set(['presence']));
     }
     const name = this.db.prepare('SELECT name FROM household_members WHERE id = ?').get(member) as { name: string } | undefined;
     return {
