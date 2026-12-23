@@ -708,3 +708,44 @@ Inspired by YNAB's envelope budgeting methodology. Built for the agentic era wit
 ---
 
 Made with ❤️ for couples who budget together
+
+### Encrypted off-server backup
+
+`scripts/offsite-backup.py` runs on an always-on machine that is not the app server.
+It asks the server container for a consistent `VACUUM INTO` snapshot and a manifest of
+table row counts, archives the database and documents, encrypts them inside the container
+with `age` to a public key whose private key is not on the server, and streams only the
+ciphertext to the backup machine. Nothing is decrypted on the server.
+
+Configuration is read from `~/.config/openenvelope/backup.env` (mode 600):
+
+```bash
+OE_SSH=backup-host            # ssh name of the app server
+OE_CONTAINER=openenvelope
+OE_DB=/data/openenvelope.db
+OE_DOCS=/data/documents
+OE_BACKUP_DIR=~/.local/state/openenvelope-backups
+OE_RECIPIENT_FILE=~/.ssh/id_ed25519.pub   # age or ssh-ed25519 public key; private key stays on the backup machine
+OE_IDENTITY_FILE=~/.ssh/id_ed25519        # used only by restore-test
+OE_KEEP_DAILY=14
+OE_KEEP_WEEKLY=8
+OE_NOTIFY_SSH=mac-host        # optional: ssh name where `kaypoh post` can alert; empty disables
+```
+
+Commands:
+
+- `backup`: pull one encrypted archive into `daily/`, copy the first good archive of each
+  ISO week into `weekly/`, keep 14 daily and 8 weekly copies, and write `status.json`.
+- `restore-test [--live] [--require-live-match]`: decrypt the newest daily archive into a
+  scratch directory, check `PRAGMA integrity_check`, compare table row counts, schema
+  version and document file count with the manifest, then delete the scratch copy.
+- `watchdog`: fail and alert when the newest daily backup is older than
+  `OE_MAX_BACKUP_AGE_HOURS`, the newest weekly copy is older than `OE_MAX_WEEKLY_AGE_DAYS`,
+  the last backup failed after the last success, or no restore test succeeded in
+  `OE_MAX_RESTORE_TEST_AGE_DAYS`. Alerts are repeated at most once a day through `kaypoh`
+  on `OE_NOTIFY_SSH`, and are also written to `backup.log`.
+- `status`: print archive names, timestamps, counts and alert state only.
+
+Install the user units from `scripts/systemd/` and link the script as
+`~/.local/bin/openenvelope-backup`; enable `openenvelope-backup.timer`,
+`openenvelope-backup-restore-test.timer` and `openenvelope-backup-watchdog.timer`.
