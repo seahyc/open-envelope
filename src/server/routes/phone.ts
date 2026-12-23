@@ -2,7 +2,7 @@ import type { Context, Hono } from 'hono';
 type App = Hono<{ Variables: { authUser: string; householdId: string } }>;
 import { contextFlag } from '../lib/context-flags.js';
 import { runWithHouseholdAsync } from '../lib/tenancy.js';
-import { PHONE_MAX_BYTES, type PhoneResult, type PhoneService } from '../services/phone/phone-service.js';
+import { HEALTH_MAX_BYTES, PHONE_MAX_BYTES, type PhoneResult, type PhoneService } from '../services/phone/phone-service.js';
 
 /**
  * The phone app and the assistants, under /api/ingest/phone/ because only /api/ingest/* skips
@@ -12,6 +12,10 @@ import { PHONE_MAX_BYTES, type PhoneResult, type PhoneService } from '../service
  *   POST /api/ingest/phone/register            push token and public key
  *   GET  /api/ingest/phone/prompts             open questions
  *   POST /api/ingest/phone/prompts/:id/answer  an answer
+ *   POST /api/ingest/phone/health              health samples (HealthKit and later sources)
+ *   GET  /api/ingest/phone/sharing             who reads this person's data
+ *   PUT  /api/ingest/phone/sharing             change a switch, pause or resume
+ *   GET  /api/ingest/phone/zones               places to geofence
  *
  * Assistant (`Authorization: Bearer agent.<name>.<secret>`, from PHONE_AGENTS):
  *   POST   /api/ingest/phone/agent/prompts       ask a question
@@ -31,12 +35,12 @@ export function registerPhoneRoutes(app: App, deps: { phone: PhoneService }): vo
   });
 
   /**
-   * The JSON body, read only after the caller has signed in and never past PHONE_MAX_BYTES,
+   * The JSON body, read only after the caller has signed in and never past `max` bytes,
    * including a chunked body that declares no length. Unparseable JSON becomes null.
    */
-  const readJson = async (c: Context): Promise<unknown | Response> => {
+  const readJson = async (c: Context, max = PHONE_MAX_BYTES): Promise<unknown | Response> => {
     const declared = Number(c.req.header('content-length'));
-    if (Number.isFinite(declared) && declared > PHONE_MAX_BYTES) return new Response(null, { status: 413 });
+    if (Number.isFinite(declared) && declared > max) return new Response(null, { status: 413 });
     const stream = c.req.raw.body;
     if (!stream) return null;
     const reader = stream.getReader();
@@ -46,7 +50,7 @@ export function registerPhoneRoutes(app: App, deps: { phone: PhoneService }): vo
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > PHONE_MAX_BYTES) {
+      if (size > max) {
         await reader.cancel().catch(() => undefined);
         return new Response(null, { status: 413 });
       }
@@ -71,11 +75,11 @@ export function registerPhoneRoutes(app: App, deps: { phone: PhoneService }): vo
   type Handler<T> = (who: T, body: unknown) => Promise<PhoneResult> | PhoneResult;
 
   // Sign in from the header first; only then read the body.
-  const withDevice = async (c: Context, fn: Handler<DeviceAuth>, readBody = false) => {
+  const withDevice = async (c: Context, fn: Handler<DeviceAuth>, readBody = false, max = PHONE_MAX_BYTES) => {
     const device = phone.authenticateDevice(c.req.header('Authorization'));
     if (device === 'throttled') return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
     if (!device) return new Response(null, { status: 401 });
-    const body = readBody ? await readJson(c) : null;
+    const body = readBody ? await readJson(c, max) : null;
     if (body instanceof Response) return body;
     return send(c, await runWithHouseholdAsync(device.household_id, async () => fn(device, body)));
   };
@@ -96,6 +100,16 @@ export function registerPhoneRoutes(app: App, deps: { phone: PhoneService }): vo
 
   app.post('/api/ingest/phone/prompts/:id/answer', (c) =>
     withDevice(c, (device, body) => phone.answer(device, c.req.param('id'), body), true));
+
+  app.post('/api/ingest/phone/health', (c) =>
+    withDevice(c, (device, body) => phone.health(device, body), true, HEALTH_MAX_BYTES));
+
+  app.get('/api/ingest/phone/sharing', (c) => withDevice(c, (device) => phone.sharingState(device)));
+
+  app.put('/api/ingest/phone/sharing', (c) =>
+    withDevice(c, (device, body) => phone.setSharing(device, body), true));
+
+  app.get('/api/ingest/phone/zones', (c) => withDevice(c, (device) => phone.zones(device)));
 
   app.post('/api/ingest/phone/agent/prompts', (c) =>
     withAgent(c, (agent, body) => phone.createPrompt(agent, body), true));

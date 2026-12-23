@@ -171,6 +171,8 @@ const phoneService = new PhoneService(
 phoneService.bootstrapFromEnv();
 const agentRead = new AgentReadService(db, () => Date.now(), AgentReadService.homeFromEnv());
 agentRead.bootstrapFromEnv();
+phoneService.readers = (memberId) => agentRead.consumersFor(memberId);
+phoneService.homeFor = (memberId) => agentRead.homeFor(memberId);
 calendarPoll.bootstrapFromEnv();
 
 if (!process.env.VITEST) {

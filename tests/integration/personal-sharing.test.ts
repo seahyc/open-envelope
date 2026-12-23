@@ -1,0 +1,138 @@
+import { createHash } from 'node:crypto';
+import Database from 'better-sqlite3';
+import { Hono } from 'hono';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runMigrations } from '../../src/server/db/migrations.js';
+import { registerAgentReadRoutes } from '../../src/server/routes/agent.js';
+import { registerLocationIngestRoute } from '../../src/server/routes/location.js';
+import { registerPhoneRoutes } from '../../src/server/routes/phone.js';
+import { AgentReadService } from '../../src/server/services/agent/agent-read-service.js';
+import { FitnessService } from '../../src/server/services/agent/fitness-service.js';
+import { LocationIngestService } from '../../src/server/services/context/location-ingest.js';
+import { PhoneService } from '../../src/server/services/phone/phone-service.js';
+
+const SECRET = 'device-secret-for-tests-1';
+const START = Date.UTC(2026, 11, 11, 2, 0, 0);
+const MIN = 60_000;
+const basic = (device: string) => ({
+  Authorization: `Basic ${Buffer.from(`${device}:${SECRET}`).toString('base64')}`,
+  'Content-Type': 'application/json',
+});
+const token = (name: string) => `oer.${name}.${'s'.repeat(40)}`;
+const bearer = (name: string) => ({ Authorization: `Bearer ${token(name)}` });
+const entry = (name: string, member: string) =>
+  `${name}:${member}:presence+location+events+fitness:${createHash('sha256').update(token(name)).digest('hex')}`;
+
+describe('sharing a person\'s data', () => {
+  let db: Database.Database;
+  let app: Hono<{ Variables: { authUser: string; householdId: string } }>;
+  let now: number;
+  const previous = { phone: process.env.CONTEXT_PHONE, location: process.env.CONTEXT_LOCATION };
+
+  const call = (method: string, path: string, headers: Record<string, string>, body?: unknown) =>
+    app.request(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const json = async (path: string, headers: Record<string, string>) =>
+    (await call('GET', path, headers)).json() as Promise<any>;
+  const point = (device: string, at = now) => call('POST', '/api/ingest/location', basic(device),
+    { _type: 'location', lat: 1.3, lon: 103.8, tst: Math.floor(at / 1000), acc: 20, vis: 'arr' });
+  const set = (device: string, body: unknown) => call('PUT', '/api/ingest/phone/sharing', basic(device), body);
+
+  beforeEach(() => {
+    process.env.CONTEXT_PHONE = '1';
+    process.env.CONTEXT_LOCATION = '1';
+    now = START;
+    db = new Database(':memory:');
+    runMigrations(db, { quiet: true });
+    const add = db.prepare('INSERT INTO household_members (id, name, role, created_at) VALUES (?, ?, ?, ?)');
+    add.run('mem-a', 'Alex', 'owner', START);
+    add.run('mem-s', 'Sam', 'partner', START);
+    const location = new LocationIngestService(db, { reverse: async () => 'Somewhere' }, () => now);
+    location.upsertDevice('a-phone', 'mem-a', SECRET);
+    location.upsertDevice('s-phone', 'mem-s', SECRET);
+    const agentRead = new AgentReadService(db, () => now, { lat: 1.3, lng: 103.8 });
+    agentRead.bootstrapFromEnv({ AGENT_READ_TOKENS: `${entry('house', 'alex')},${entry('house-sam', 'sam')}` });
+    const phone = new PhoneService(db, null, () => now);
+    phone.readers = (member) => agentRead.consumersFor(member);
+    phone.homeFor = (member) => agentRead.homeFor(member);
+    app = new Hono();
+    registerLocationIngestRoute(app, { locationIngest: location, triangulate: { forRecentTransactions: () => 0 } });
+    registerPhoneRoutes(app, { phone });
+    registerAgentReadRoutes(app, { agentRead, fitness: new FitnessService(db, () => now) });
+  });
+
+  afterEach(() => {
+    for (const [key, value] of [['CONTEXT_PHONE', previous.phone], ['CONTEXT_LOCATION', previous.location]] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    db.close();
+  });
+
+  it('is on for the owner and off for everyone else', async () => {
+    await point('a-phone');
+    await point('s-phone');
+    expect((await call('GET', '/api/agent/location', bearer('house'))).status).toBe(200);
+    expect((await call('GET', '/api/agent/location', bearer('house-sam'))).status).toBe(403);
+    expect(await json('/api/agent/presence', bearer('house-sam'))).toMatchObject({ state: 'unknown', reason: 'not shared', lastSeenAt: null });
+    expect((await json('/api/agent/events', bearer('house-sam'))).events).toEqual([]);
+    expect((await call('GET', '/api/agent/fitness/summary', bearer('house-sam'))).status).toBe(403);
+    const state = await json('/api/ingest/phone/sharing', basic('s-phone'));
+    expect(state).toMatchObject({ member: 'Sam', paused: false, consumers: [{ name: 'house-sam', location: 'off', health: 'off' }] });
+  });
+
+  it('gives coarse readers home or away and nothing with coordinates', async () => {
+    await set('s-phone', { consumer: 'house-sam', kind: 'location', level: 'coarse' });
+    now += MIN;
+    await point('s-phone');
+    expect(await json('/api/agent/presence', bearer('house-sam'))).toMatchObject({ state: 'home', motion: null });
+    expect((await call('GET', '/api/agent/location', bearer('house-sam'))).status).toBe(403);
+    expect((await json('/api/agent/events', bearer('house-sam'))).events).toEqual([]);
+  });
+
+  it('never serves what was recorded before the grant or during a pause', async () => {
+    await point('s-phone', now - MIN);
+    await set('s-phone', { consumer: 'house-sam', kind: 'location', level: 'precise' });
+    expect((await json('/api/agent/location', bearer('house-sam'))).location).toBeNull();
+    now += 20 * MIN;
+    await point('s-phone');
+    const first = await json('/api/agent/events', bearer('house-sam'));
+    expect(first.events).toHaveLength(1);
+
+    now += MIN;
+    await set('s-phone', { paused: true });
+    now += 20 * MIN;
+    await point('s-phone');
+    expect(await json('/api/agent/presence', bearer('house-sam'))).toMatchObject({ state: 'unknown', reason: 'paused' });
+    expect((await call('GET', '/api/agent/location', bearer('house-sam'))).status).toBe(403);
+    now += MIN;
+    await call('PUT', '/api/ingest/phone/sharing', basic('s-phone'), { paused: false });
+    const after = await json(`/api/agent/events?after=${first.next}`, bearer('house-sam'));
+    expect(after.events).toEqual([]);
+    expect((await json('/api/agent/events', bearer('house-sam'))).events).toHaveLength(1);
+  });
+
+  it('cannot be changed by anyone but the person, and rejects unknown levels', async () => {
+    expect((await call('PUT', '/api/ingest/phone/sharing', bearer('house-sam'), { paused: false })).status).toBe(401);
+    expect((await set('s-phone', { consumer: 'house-sam', kind: 'health', level: 'precise' })).status).toBe(400);
+  });
+
+  it('stores health samples once and projects workouts and weight', async () => {
+    const samples = [
+      { key: 'w1', kind: 'workout', source: 'healthkit', device: 'Apple Watch', start: now - 30 * MIN, end: now, meta: { activity: 'running', energyKcal: 200 } },
+      { key: 'm1', kind: 'body_mass', source: 'healthkit', value: 70.5, unit: 'kg', start: now },
+      { key: 'h1', kind: 'heart_rate', source: 'healthkit', value: 61, unit: 'bpm', start: now },
+      { key: 'bad', kind: 'Heart Rate', source: 'healthkit', start: now },
+    ];
+    const post = async () => (await call('POST', '/api/ingest/phone/health', basic('a-phone'), { samples })).json() as Promise<any>;
+    expect(await post()).toEqual({ accepted: 3, duplicates: 0, rejected: 1 });
+    expect(await post()).toEqual({ accepted: 0, duplicates: 3, rejected: 1 });
+    expect((await json('/api/agent/observations?kind=heart_rate', bearer('house'))).observations).toHaveLength(1);
+    expect((await json('/api/agent/fitness/workouts', bearer('house'))).workouts).toHaveLength(1);
+    expect((await json('/api/agent/fitness/body', bearer('house'))).metrics).toHaveLength(1);
+  });
+
+  it('offers the phone its own places to watch', async () => {
+    const body = await json('/api/ingest/phone/zones', basic('a-phone'));
+    expect(body.zones).toEqual([{ id: 'home', lat: 1.3, lng: 103.8, radiusM: 120 }]);
+  });
+});
