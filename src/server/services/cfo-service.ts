@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type Database from 'better-sqlite3';
+import { normalizeMerchantKey } from '../categoriser/normalize.js';
 import { hh } from '../lib/tenancy.js';
 
 /**
@@ -22,6 +23,10 @@ export const TARGET_RUNWAY_MONTHS = 6;
 export const BAD_DEBT_BPS = 500;
 /** One-off movements this large (a home, a car) are not month-to-month spending. */
 export const CAPITAL_MIN_CENTS = 10_000_000;
+/** A single payment above this share of a month's income is a one-off, unless it keeps coming back. */
+export const ONE_OFF_INCOME_SHARE = 0.2;
+/** Paying the same payee that much in this many months makes it a regular cost, such as rent. */
+const REGULAR_MONTHS = 3;
 const FLOW_MONTHS = 3;
 const BALANCE_STALE_DAYS = 62;
 /** Banks issue a month's statement by about this day of the next month. */
@@ -62,7 +67,10 @@ export interface CfoPlace {
 export interface CfoMonth {
   month: string;
   inCents: number;
+  /** Everyday spending, without the one-off costs. */
   outCents: number;
+  /** Large payments that do not repeat: a renovation, a wedding, a big trip. */
+  oneOffCents: number;
   /** Part of `outCents` from transactions with no category yet. */
   unsortedOutCents: number;
 }
@@ -98,6 +106,12 @@ export interface CfoSnapshot {
     unsortedShare: number | null;
     /** Money in with no category; never counted as income. */
     unsortedInCents: number;
+    /** One-off costs in the basis months. Not in the averages, and always shown beside them. */
+    oneOffCents: number;
+    /** Cash places without statements here: what moves through them is not in any month. */
+    leavesOut: string[];
+    /** The biggest category of everyday spending in the basis months, and its share of it. */
+    largestCategory: { label: string; share: number } | null;
   };
   runway: { months: number | null; cashCents: number | null; complete: boolean };
   freedom: {
@@ -188,7 +202,7 @@ export class CfoService {
       known.filter((p) => kinds.includes(p.kind)).reduce((sum, p) => sum + p.balanceCents!, 0);
     const complete = places.length > 0 && missing.length === 0 && behind.length === 0;
 
-    const flow = this.flow(household, ledger, expected);
+    const flow = this.flow(household, ledger, expected, entered.filter((row) => row.place.kind === 'cash').map((row) => row.place.name));
     const cashPlaces = places.filter((p) => p.kind === 'cash' || p.kind === 'card');
     const cashCents = cashPlaces.some((p) => p.balanceCents !== null) ? total(['cash', 'card']) : null;
     const spend = flow.monthlyOutCents !== null && flow.monthlyOutCents > 0 ? flow.monthlyOutCents : null;
@@ -202,7 +216,6 @@ export class CfoService {
     const facts = {
       now, expected, places, missing, behind, flow, runwayMonths, cashCents, spend, progress, saved,
       debts: entered.filter((row) => row.place.kind === 'debt' && (row.place.balanceCents ?? 0) < 0),
-      household,
     };
     const { stage, action } = this.nextStep(facts);
     const index = STAGES.findIndex((s) => s.id === stage);
@@ -234,7 +247,7 @@ export class CfoService {
           : null,
         complete: complete && flow.current,
         assumptions: [
-          'Freedom number = 25 times a year of spending, which is a 4% yearly withdrawal.',
+          'Freedom number = 25 times a year of everyday spending, which is a 4% yearly withdrawal.',
           'It counts cash and investments, less cards and loans. Property, CPF and SRS are left out because they are locked or lived in.',
           'Years left assume 4% growth a year after inflation and the same saving each month.',
         ],
@@ -373,11 +386,12 @@ export class CfoService {
   }
 
   /** Months in which every cash and card account is proved complete, and what moved in them. */
-  private flow(household: string, ledger: Array<{ place: CfoPlace; coverage: Coverage }>, expected: string): CfoSnapshot['flow'] {
+  private flow(household: string, ledger: Array<{ place: CfoPlace; coverage: Coverage }>, expected: string, leavesOut: string[]): CfoSnapshot['flow'] {
     const spending = ledger.filter((row) => row.place.kind === 'cash' || row.place.kind === 'card');
     const covered = spending.filter((row) => row.coverage.latest);
     const months: CfoMonth[] = [];
     let unsortedInCents = 0;
+    const spent: Array<{ row: CfoMonth; cents: number; payee: string; category: string | null }> = [];
     if (covered.length > 0 && covered.length === spending.length) {
       // An account that opens on zero began then; any other has history we have not seen.
       const from = monthOf(Math.max(...covered.filter((r) => !r.coverage.startsAtZero).map((r) => r.coverage.from),
@@ -395,21 +409,38 @@ export class CfoService {
           WHERE household_id = ? AND timestamp >= ? AND timestamp < ? AND linked_transaction_id IS NULL
             AND account_id IN (${spending.map(() => '?').join(',')})
         `).all(household, monthStart(month), end, ...spending.map((r) => r.place.id)) as Array<{ account_id: string; amount_cents: number; category: string | null; merchant_text: string }>;
-        const row: CfoMonth = { month, inCents: 0, outCents: 0, unsortedOutCents: 0 };
+        const row: CfoMonth = { month, inCents: 0, outCents: 0, oneOffCents: 0, unsortedOutCents: 0 };
         for (const tx of rows) {
           const kind = flowKind(tx.category, tx.amount_cents, tx.merchant_text, cardIds.has(tx.account_id));
           if (kind === 'in') row.inCents += tx.amount_cents;
-          else if (kind === 'out') row.outCents -= tx.amount_cents;
-          else if (kind === 'unsorted-out') {
-            row.outCents -= tx.amount_cents;
-            row.unsortedOutCents -= tx.amount_cents;
+          else if (kind === 'out' || kind === 'unsorted-out') {
+            spent.push({ row, cents: -tx.amount_cents, payee: normalizeMerchantKey(tx.merchant_text) || tx.merchant_text, category: tx.category });
           } else if (kind === 'unsorted-in') unsortedInCents += tx.amount_cents;
         }
         months.push(row);
       }
     }
+    const income = months.reduce((acc, m) => acc + m.inCents, 0) / Math.max(1, months.length);
+    const large = income > 0 ? income * ONE_OFF_INCOME_SHARE : Infinity;
+    const largeMonths = new Map<string, Set<string>>();
+    for (const { row, cents, payee } of spent) {
+      if (cents > large) largeMonths.set(payee, (largeMonths.get(payee) ?? new Set()).add(row.month));
+    }
+    const everyday: Array<{ month: string; category: string; cents: number }> = [];
+    for (const { row, cents, payee, category } of spent) {
+      if (cents > large && largeMonths.get(payee)!.size < REGULAR_MONTHS) {
+        row.oneOffCents += cents;
+        continue;
+      }
+      row.outCents += cents;
+      if (category) everyday.push({ month: row.month, category, cents });
+      else row.unsortedOutCents += cents;
+    }
     const basis = months.slice(-FLOW_MONTHS);
     const sum = (pick: (m: CfoMonth) => number) => basis.reduce((acc, m) => acc + pick(m), 0);
+    const byCategory = new Map<string, number>();
+    for (const e of everyday) if (basis.some((m) => m.month === e.month)) byCategory.set(e.category, (byCategory.get(e.category) ?? 0) + e.cents);
+    const top = [...byCategory].sort((x, y) => y[1] - x[1])[0];
     const totalIn = sum((m) => m.inCents);
     const totalOut = sum((m) => m.outCents);
     return {
@@ -422,13 +453,18 @@ export class CfoService {
       savingsRate: basis.length && totalIn > 0 ? (totalIn - totalOut) / totalIn : null,
       unsortedShare: basis.length && totalOut > 0 ? sum((m) => m.unsortedOutCents) / totalOut : null,
       unsortedInCents,
+      oneOffCents: sum((m) => m.oneOffCents),
+      leavesOut,
+      largestCategory: top && top[1] > 0 && totalOut > 0
+        ? { label: top[0].split('.').pop()!.replace(/-/g, ' '), share: top[1] / totalOut }
+        : null,
     };
   }
 
   // ---- the one next step ------------------------------------------------------------------------
 
   private nextStep(f: {
-    household: string; now: number; expected: string; places: CfoPlace[]; missing: CfoPlace[]; behind: CfoPlace[];
+    now: number; expected: string; places: CfoPlace[]; missing: CfoPlace[]; behind: CfoPlace[];
     flow: CfoSnapshot['flow']; runwayMonths: number | null; cashCents: number | null; spend: number | null;
     progress: number | null; saved: number | null; debts: Array<{ place: CfoPlace; rateBps: number | null }>;
   }): { stage: StageId; action: CfoAction } {
@@ -465,13 +501,13 @@ export class CfoService {
     }
     const pct = (value: number) => `${Math.round(value * 100)}%`;
     if (f.flow.savingsRate === null || f.flow.savingsRate < TARGET_SAVINGS_RATE) {
-      const top = this.largestCategory(f.household, f.flow.basis);
+      const top = f.flow.largestCategory;
       return {
         stage: 'leaks',
         action: {
           kind: 'cut-category',
           title: top ? `Look for cuts in ${top.label}` : 'Sort your spending so the leaks show',
-          evidence: `${f.flow.savingsRate === null ? 'No income is recorded' : `You kept ${pct(f.flow.savingsRate)} of income`} over ${monthRange(f.flow.basis)}; the target is ${pct(TARGET_SAVINGS_RATE)}.${top ? ` ${top.label} was ${pct(top.share)} of spending, the largest part.` : ''}`,
+          evidence: `${f.flow.savingsRate === null ? 'No income is recorded' : f.flow.savingsRate < 0 ? `Everyday spending was ${pct(1 - f.flow.savingsRate)} of income` : `You kept ${pct(f.flow.savingsRate)} of income`} over ${monthRange(f.flow.basis)}, before one-off costs; the target is ${pct(TARGET_SAVINGS_RATE)}.${top ? ` ${top.label} was ${pct(top.share)} of spending, the largest part.` : ''}`,
           placeIds: [],
         },
       };
@@ -521,20 +557,6 @@ export class CfoService {
         placeIds: [],
       },
     };
-  }
-
-  private largestCategory(household: string, basis: string[]): { label: string; share: number } | null {
-    if (basis.length === 0) return null;
-    const rows = this.db.prepare(`
-      SELECT category, SUM(-amount_cents) AS spent FROM transactions
-      WHERE household_id = ? AND timestamp >= ? AND timestamp < ? AND category IS NOT NULL
-        AND ABS(amount_cents) < ? AND linked_transaction_id IS NULL
-      GROUP BY category
-    `).all(household, monthStart(basis[0]!), monthStart(addMonths(basis[basis.length - 1]!, 1)), CAPITAL_MIN_CENTS) as Array<{ category: string; spent: number }>;
-    const spend = rows.filter((r) => r.spent > 0 && flowKind(r.category, -1, '', false) === 'out').sort((a, b) => b.spent - a.spent);
-    const total = spend.reduce((sum, r) => sum + r.spent, 0);
-    if (!spend[0] || total <= 0) return null;
-    return { label: spend[0].category.split('.').pop()!.replace(/-/g, ' '), share: spend[0].spent / total };
   }
 }
 
