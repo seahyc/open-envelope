@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiClientError } from '../api';
 import { formatDollars, formatMonth, formatShortDate } from '../format';
-import type { CfoPlace, CfoSnapshot } from '../../server/services/cfo-service';
+import type { BalanceSuggestion, CfoPlace, CfoSnapshot } from '../../server/services/cfo-service';
 
 const KIND_LABEL: Record<CfoPlace['kind'], string> = {
   cash: 'Cash',
@@ -23,6 +23,7 @@ export function HomeView({ onImport }: HomeViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [slow, setSlow] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [entryOpen, setEntryOpen] = useState(false);
   const places = useRef<HTMLElement>(null);
 
   const load = useCallback(async () => {
@@ -56,6 +57,7 @@ export function HomeView({ onImport }: HomeViewProps) {
   const { netWorth, flow, runway, freedom, stage, action } = cfo;
   const act = () => {
     if (action.kind === 'add-statements') return onImport();
+    if (action.kind === 'enter-balances') return setEntryOpen(true);
     setOpen(action.placeIds[0] ?? null);
     places.current?.scrollIntoView({ block: 'start' });
   };
@@ -63,6 +65,7 @@ export function HomeView({ onImport }: HomeViewProps) {
 
   return (
     <div className="cfo" data-testid="home-shell">
+      {entryOpen ? <BalanceEntry cfo={cfo} onCfo={setCfo} onClose={() => setEntryOpen(false)} /> : null}
       <section className="cfo-hero" data-testid="home-networth">
         <div className="kicker">{netWorth.complete ? 'Net worth' : 'Net worth, so far'}</div>
         <div className="cfo-big">{netWorth.cents === null ? 'Not known yet' : formatDollars(netWorth.cents)}</div>
@@ -302,6 +305,217 @@ function BalanceForm({ place, onSaved }: { place: CfoPlace; onSaved: (next: CfoS
         <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => void send('close')}>I don’t use this</button>
       </div>
     </form>
+  );
+}
+
+interface EntryItem {
+  id: string;
+  name: string;
+  kind: CfoPlace['kind'];
+  balanceCents: number | null;
+  asOf: number | null;
+}
+
+function sgToday(): string {
+  return new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+}
+
+function sgDateInput(timestamp: number): string {
+  return new Date(timestamp + 8 * 3_600_000).toISOString().slice(0, 10);
+}
+
+function BalanceEntry({ cfo, onCfo, onClose }: {
+  cfo: CfoSnapshot;
+  onCfo: (next: CfoSnapshot) => void;
+  onClose: () => void;
+}) {
+  const [queue] = useState<EntryItem[]>(() => {
+    const places = cfo.places.filter((place) => place.source === 'entered'
+      && (place.balanceCents === null || place.status === 'behind'));
+    const order = cfo.action.kind === 'enter-balances' ? cfo.action.placeIds : [];
+    const rank = (id: string) => {
+      const i = order.indexOf(id);
+      return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+    };
+    return [...places]
+      .sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name))
+      .map((place) => ({ id: place.id, name: place.name, kind: place.kind, balanceCents: place.balanceCents, asOf: place.asOf }));
+  });
+  const [index, setIndex] = useState(0);
+  const [suggestions, setSuggestions] = useState<Record<string, BalanceSuggestion>>({});
+  const [amount, setAmount] = useState('');
+  const [date, setDate] = useState(sgToday());
+  const [found, setFound] = useState<BalanceSuggestion | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const touched = useRef(false);
+  const lastId = useRef<string | null>(null);
+  const current = queue[index] ?? null;
+
+  useEffect(() => {
+    let live = true;
+    api<{ suggestions: BalanceSuggestion[] }>('/api/cfo/balance-suggestions')
+      .then((result) => {
+        if (live) setSuggestions(Object.fromEntries(result.suggestions.map((row) => [row.placeId, row])));
+      })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!current || lastId.current === current.id) return;
+    lastId.current = current.id;
+    touched.current = false;
+    const suggestion = suggestions[current.id];
+    if (suggestion) {
+      setAmount((suggestion.amountCents / 100).toFixed(2));
+      setDate(sgDateInput(suggestion.asOf));
+      setFound(suggestion);
+    } else if (current.balanceCents !== null) {
+      setFound(null);
+      setAmount((current.balanceCents / 100).toFixed(2));
+      setDate(current.asOf ? sgDateInput(current.asOf) : sgToday());
+    } else {
+      setFound(null);
+      setAmount('');
+      setDate(sgToday());
+    }
+    setProblem(null);
+  }, [current, suggestions]);
+
+  useEffect(() => {
+    if (!current) return;
+    const suggestion = suggestions[current.id];
+    if (suggestion && !touched.current && lastId.current === current.id) {
+      setAmount((suggestion.amountCents / 100).toFixed(2));
+      setDate(sgDateInput(suggestion.asOf));
+      setFound(suggestion);
+    }
+  }, [suggestions, current]);
+
+  async function saveBalance(mode: 'balance' | 'close') {
+    if (!current) return;
+    setProblem(null);
+    if (mode === 'balance') {
+      const value = Number(amount.replace(/[,\s$]/g, ''));
+      if (!amount.trim() || !Number.isFinite(value)) {
+        setProblem('Enter the balance as a number, like 1250.50');
+        return;
+      }
+      if (!date) {
+        setProblem('Pick the date the balance is from.');
+        return;
+      }
+      setBusy(true);
+      try {
+        const next = await api<CfoSnapshot>(`/api/cfo/places/${current.id}/balance`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ balanceCents: Math.round(value * 100), asOf: Date.parse(`${date}T12:00:00+08:00`) }),
+        });
+        onCfo(next);
+        setIndex((i) => i + 1);
+      } catch (err) {
+        setProblem(err instanceof Error ? err.message : 'Not saved. Try again.');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    setBusy(true);
+    try {
+      const next = await api<CfoSnapshot>(`/api/cfo/places/${current.id}/close`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      onCfo(next);
+      setIndex((i) => i + 1);
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'Not saved. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal balance-modal" role="dialog" aria-modal="true" aria-labelledby="balance-entry-title" data-testid="balance-entry">
+        <h2 id="balance-entry-title">Enter balances</h2>
+        {queue.length === 0 ? <p className="help">Every place has a balance.</p> : null}
+        {queue.length > 0 && index >= queue.length ? (
+          <div data-testid="balance-done">
+            <p>All done. Each balance was saved as you went.</p>
+            <button type="button" className="btn" onClick={onClose}>back to home</button>
+          </div>
+        ) : null}
+        {queue.length > 0 && index < queue.length && current ? (
+          <>
+            <p className="help">One list. Every balance is saved when you press next, so stopping loses nothing.</p>
+            <ol className="balance-list">
+              {queue.map((item, i) => {
+                const active = i === index;
+                const done = i < index;
+                return (
+                  <li key={item.id} className={`balance-item ${active ? 'active' : ''} ${done ? 'done' : ''}`.trim()} data-testid={`balance-row-${item.id}`}>
+                    <div className="balance-head">
+                      <span>{item.name}</span>
+                      <span className="home-muted">{done ? 'saved' : active ? `${index + 1} of ${queue.length}` : KIND_LABEL[item.kind]}</span>
+                    </div>
+                    {active ? (
+                      <>
+                        {found ? (
+                          <p className="balance-found" data-testid="balance-found">{found.label} · {found.evidence}</p>
+                        ) : null}
+                        <form className="cfo-form" onSubmit={(event) => { event.preventDefault(); void saveBalance('balance'); }}>
+                          <label>
+                            {item.kind === 'debt' ? 'Amount owed, S$' : 'Balance, S$'}
+                            <input
+                              autoFocus
+                              inputMode="decimal"
+                              value={amount}
+                              onChange={(event) => { touched.current = true; setAmount(event.target.value); }}
+                              data-testid="balance-amount"
+                            />
+                          </label>
+                          <label>
+                            On
+                            <input
+                              type="date"
+                              value={date}
+                              max={sgToday()}
+                              required
+                              onChange={(event) => { touched.current = true; setDate(event.target.value); }}
+                              data-testid="balance-date"
+                            />
+                          </label>
+                          <div className="cfo-form-actions">
+                            <button type="submit" className="btn" disabled={busy} data-testid="balance-next">next</button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              disabled={busy}
+                              onClick={() => void saveBalance('close')}
+                              data-testid="balance-skip"
+                            >
+                              I don’t use this
+                            </button>
+                          </div>
+                        </form>
+                      </>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ol>
+            {problem ? <p className="cfo-warn" role="alert">{problem}</p> : null}
+            <div className="cfo-form-actions">
+              <button type="button" className="btn btn-secondary" onClick={onClose}>close</button>
+            </div>
+          </>
+        ) : null}
+      </div>
+    </div>
   );
 }
 

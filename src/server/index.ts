@@ -139,7 +139,7 @@ if (config.authMode === 'header' && config.appMode !== 'hosted') {
 }
 const authService = new AuthService(db);
 const reviewService = new ReviewService(db, pipelineService.categoriser);
-const cfoService = new CfoService(db);
+const cfoService = new CfoService(db, Date.now, documentStore);
 const locationIngest = new LocationIngestService(db);
 const calendarPoll = new CalendarPollService(db);
 const triangulate = pipelineService.triangulate;

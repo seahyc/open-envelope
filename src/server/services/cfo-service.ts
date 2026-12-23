@@ -82,6 +82,20 @@ export interface CfoAction {
   placeIds: string[];
 }
 
+export interface BalanceSuggestion {
+  placeId: string;
+  /** Input-ready: positive for a debt (money owed), signed otherwise. */
+  amountCents: number;
+  asOf: number;
+  source: 'statement' | 'email';
+  label: 'found, please confirm';
+  evidence: string;
+}
+
+export interface DocumentReader {
+  retrieve(hash: string): Promise<Buffer>;
+}
+
 export interface CfoSnapshot {
   asOf: number;
   currency: 'SGD';
@@ -185,8 +199,57 @@ export function flowKind(category: string | null, amountCents: number, merchant:
   return isCard ? 'moved' : 'unsorted-in';
 }
 
+function normalizedName(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function placeMatchesAccount(placeName: string, accountName: string, aliasesJson: string | null): boolean {
+  const place = normalizedName(placeName);
+  if (!place) return false;
+  let aliases: string[] = [];
+  try {
+    const parsed = JSON.parse(aliasesJson || '[]') as unknown;
+    if (Array.isArray(parsed)) aliases = parsed.filter((v): v is string => typeof v === 'string');
+  } catch {
+    aliases = [];
+  }
+  return [accountName, ...aliases].some((candidate) => {
+    const account = normalizedName(candidate);
+    return account.length > 0 && (account === place || account.includes(place) || place.includes(account));
+  });
+}
+
+const EMAIL_BALANCE_PATTERNS = [
+  /(?:total|closing|statement|portfolio|account|net)\s+(?:balance|value|assets|asset value)\b[^.\n]{0,50}?(?:S\$|SGD|USD|HKD|A\$|US\$|\$|€|£)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
+  /(?:balance|amount due|outstanding|portfolio value|account value|total assets|net asset value)\b[^.\n]{0,50}?(?:S\$|SGD|USD|HKD|A\$|US\$|\$|€|£)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
+  /(?:S\$|SGD|USD|HKD|A\$|US\$|\$|€|£)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)[^\n]{0,25}?(?:balance|amount due|outstanding|portfolio value|total value|total assets|net asset value)\b/i,
+];
+
+export function balanceFromStoredEmail(text: string): number | null {
+  for (const pattern of EMAIL_BALANCE_PATTERNS) {
+    const match = text.match(pattern);
+    if (!match) continue;
+    const raw = match[1]!;
+    if (!raw.includes('.') && raw.replace(/[^0-9]/g, '').length < 3) continue;
+    const value = Number(raw.replace(/,/g, ''));
+    if (!Number.isFinite(value) || value <= 0) continue;
+    const cents = Math.round(value * 100);
+    if (cents > 0 && cents <= 1e14) return cents;
+  }
+  return null;
+}
+
+function emailDate(text: string, fallback: number): number {
+  const match = text.match(/^Date:\s*(.+)$/im);
+  if (match) {
+    const parsed = Date.parse(match[1]!.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
 export class CfoService {
-  constructor(private db: Database.Database, private now: () => number = Date.now) {}
+  constructor(private db: Database.Database, private now: () => number = Date.now, private documents?: DocumentReader) {}
 
   snapshot(household = hh()): CfoSnapshot {
     const now = this.now();
@@ -288,6 +351,91 @@ export class CfoService {
   closePlace(placeId: string, household = hh()): boolean {
     return this.db.prepare('UPDATE wealth_places SET closed_at = ? WHERE id = ? AND household_id = ? AND closed_at IS NULL')
       .run(this.now(), placeId, household).changes > 0;
+  }
+
+  /**
+   * A possible balance for each entered place that needs one, found in statements or emails already
+   * stored in the app. Never saved: the owner confirms it before it becomes a balance.
+   */
+  async balanceSuggestions(household = hh()): Promise<BalanceSuggestion[]> {
+    const now = this.now();
+    const targetRows = this.db.prepare(`
+      SELECT p.id, p.name, p.kind, b.balance_cents, b.as_of
+      FROM wealth_places p
+      LEFT JOIN wealth_balances b ON b.id = (
+        SELECT id FROM wealth_balances WHERE place_id = p.id ORDER BY as_of DESC, created_at DESC LIMIT 1
+      )
+      WHERE p.household_id = ? AND p.closed_at IS NULL ORDER BY p.name
+    `).all(household) as Array<{ id: string; name: string; kind: WealthKind; balance_cents: number | null; as_of: number | null }>;
+    const targets = targetRows.filter((row) => row.balance_cents === null
+      || row.as_of === null
+      || now - row.as_of > BALANCE_STALE_DAYS * DAY_MS);
+    if (targets.length === 0) return [];
+    const found = new Map<string, BalanceSuggestion>();
+
+    const statementRows = this.db.prepare(`
+      SELECT a.name, a.aliases, p.closing_balance_cents, p.end_date
+      FROM accounts a JOIN statement_periods p ON p.account_id = a.id
+      WHERE a.household_id = ? AND p.start_date > 0 AND p.end_date > 0
+        AND p.end_date = (
+          SELECT MAX(p2.end_date) FROM statement_periods p2
+          WHERE p2.account_id = a.id AND p2.start_date > 0 AND p2.end_date > 0
+        )
+      ORDER BY p.end_date DESC
+    `).all(household) as Array<{ name: string; aliases: string | null; closing_balance_cents: number; end_date: number }>;
+    for (const place of targets) {
+      const match = statementRows.find((row) => placeMatchesAccount(place.name, row.name, row.aliases));
+      if (!match) continue;
+      const amountCents = place.kind === 'debt' ? Math.abs(match.closing_balance_cents) : match.closing_balance_cents;
+      found.set(place.id, {
+        placeId: place.id,
+        amountCents,
+        asOf: match.end_date,
+        source: 'statement',
+        label: 'found, please confirm',
+        evidence: `Found in a stored statement dated ${dayName(match.end_date)}.`,
+      });
+    }
+
+    if (this.documents) {
+      const documents = this.db.prepare(`
+        SELECT hash, uploaded_at FROM raw_documents
+        WHERE household_id = ?
+          AND (filename LIKE 'email_%' OR mime_type LIKE '%rfc822%' OR filename LIKE '%.eml')
+          AND COALESCE(size_bytes, 0) BETWEEN 1 AND 1000000
+        ORDER BY uploaded_at DESC LIMIT 120
+      `).all(household) as Array<{ hash: string; uploaded_at: number }>;
+      const remaining = new Map(targets.map((place) => [place.id, place]));
+      for (const doc of documents) {
+        if (remaining.size === 0) break;
+        let text: string;
+        try {
+          const content = await this.documents.retrieve(doc.hash);
+          if (content.includes(0)) continue;
+          text = content.toString('utf8');
+        } catch {
+          continue;
+        }
+        const lower = text.toLowerCase();
+        for (const place of [...remaining.values()]) {
+          if (!lower.includes(place.name.toLowerCase())) continue;
+          const cents = balanceFromStoredEmail(text);
+          if (cents === null) continue;
+          const suggestion: BalanceSuggestion = {
+            placeId: place.id,
+            amountCents: place.kind === 'debt' ? Math.abs(cents) : cents,
+            asOf: emailDate(text, doc.uploaded_at),
+            source: 'email',
+            label: 'found, please confirm',
+            evidence: `Found in a stored email dated ${dayName(emailDate(text, doc.uploaded_at))}.`,
+          };
+          const existing = found.get(place.id);
+          if (!existing || suggestion.asOf > existing.asOf) found.set(place.id, suggestion);
+          remaining.delete(place.id);
+        }
+      }
+    }
+    return targets.map((place) => found.get(place.id)).filter((row): row is BalanceSuggestion => Boolean(row));
   }
 
   // ---- facts ------------------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { runMigrations } from '../../src/server/db/migrations.js';
-import { addMonths, CfoService, flowKind, yearsToTarget } from '../../src/server/services/cfo-service.js';
+import { addMonths, balanceFromStoredEmail, CfoService, flowKind, yearsToTarget } from '../../src/server/services/cfo-service.js';
 import { extractAsAtMonth, extractStatementDateUnderHeading } from '../../src/server/adapters/singapore/statement-dates.js';
 import { sgDate } from '../../src/server/lib/sg-time.js';
 
@@ -186,6 +186,62 @@ describe('CfoService', () => {
     expect(cfo.snapshot().places).toMatchObject([{ balanceCents: 1_00, lastNoticeAt: 200 }]);
     expect(cfo.closePlace(id)).toBe(true);
     expect(cfo.snapshot().places).toEqual([]);
+  });
+
+  it('reads a balance from a stored statement or email only as a suggestion to confirm', async () => {
+    account('bank', 'budget');
+    statement('bank', '2026-06-01', '2026-06-30', 0, 123400);
+    const bankPlace = cfo.savePlace({ name: 'Bank', kind: 'cash' });
+    const brokerPlace = cfo.savePlace({ name: 'Synthetic Broker', kind: 'invested' });
+    const loanPlace = cfo.savePlace({ name: 'Loan Co', kind: 'debt' });
+    const docs = new Map<string, Buffer>([
+      ['doc-broker', Buffer.from('From: statements@broker.example\nDate: Tue, 14 Jul 2026 09:00:00 +0800\nSubject: Synthetic Broker statement\n\nPortfolio value: S$ 9,876.54\n')],
+      ['doc-loan', Buffer.from('From: loans@example.test\nDate: Mon, 13 Jul 2026 09:00:00 +0800\nSubject: Loan Co\n\nOutstanding balance S$5,000.00\n')],
+      ['doc-alert', Buffer.from('From: alerts@bank.example\nDate: Tue, 14 Jul 2026 09:00:00 +0800\nSubject: Bank alert\n\nYour account was debited SGD 12.34 at SYNTHETIC SHOP.\n')],
+    ]);
+    const addDoc = db.prepare("INSERT INTO raw_documents (hash, household_id, filename, mime_type, uploaded_at, size_bytes) VALUES (?, 'hh-1', ?, 'message/rfc822', ?, ?)");
+    addDoc.run('doc-broker', 'email_broker.eml', NOW, docs.get('doc-broker')!.length);
+    addDoc.run('doc-loan', 'email_loan.eml', NOW, docs.get('doc-loan')!.length);
+    addDoc.run('doc-alert', 'email_alert.eml', NOW, docs.get('doc-alert')!.length);
+    const service = new CfoService(db, () => NOW, {
+      retrieve: async (hash) => {
+        const content = docs.get(hash);
+        if (!content) throw new Error('missing');
+        return content;
+      },
+    });
+    const suggestions = await service.balanceSuggestions();
+    const byPlace = new Map(suggestions.map((row) => [row.placeId, row]));
+    expect(byPlace.get(bankPlace)).toMatchObject({ amountCents: 123400, source: 'statement', label: 'found, please confirm' });
+    expect(byPlace.get(brokerPlace)).toMatchObject({ amountCents: 987654, source: 'email', label: 'found, please confirm' });
+    expect(byPlace.get(loanPlace)).toMatchObject({ amountCents: 500000, source: 'email', label: 'found, please confirm' });
+    for (const row of suggestions) expect(row.label).toBe('found, please confirm');
+    // Nothing was saved: the places still have no balance until the owner confirms.
+    expect(cfo.snapshot().places.filter((p) => [bankPlace, brokerPlace, loanPlace].includes(p.id)).map((p) => p.balanceCents))
+      .toEqual([null, null, null]);
+    expect(cfo.recordBalance(brokerPlace, 987654, byPlace.get(brokerPlace)!.asOf)).toBe(true);
+    expect(cfo.snapshot().places.find((p) => p.id === brokerPlace)?.balanceCents).toBe(987654);
+  });
+
+  it('prefers the newest stored source and never treats a transaction alert as a balance', async () => {
+    account('bank', 'budget');
+    statement('bank', '2026-06-01', '2026-06-30', 0, 123400);
+    const place = cfo.savePlace({ name: 'Bank', kind: 'cash' });
+    const docs = new Map<string, Buffer>([
+      ['later', Buffer.from('Date: Wed, 15 Jul 2026 09:00:00 +0800\nSubject: Bank\n\nTotal balance S$2,000.00\n')],
+      ['alert', Buffer.from('Date: Thu, 16 Jul 2026 09:00:00 +0800\nSubject: Bank alert\n\nYou spent SGD 12.34 at SHOP.\n')],
+    ]);
+    const add = db.prepare("INSERT INTO raw_documents (hash, household_id, filename, mime_type, uploaded_at, size_bytes) VALUES (?, 'hh-1', ?, 'message/rfc822', ?, ?)");
+    add.run('later', 'email_later.eml', NOW - 2000, docs.get('later')!.length);
+    add.run('alert', 'email_alert.eml', NOW - 1000, docs.get('alert')!.length);
+    const other = cfo.savePlace({ name: 'No Source', kind: 'invested' });
+    const service = new CfoService(db, () => NOW, { retrieve: async (hash) => docs.get(hash)! });
+    const suggestions = await service.balanceSuggestions();
+    expect(suggestions.find((s) => s.placeId === place)).toMatchObject({ amountCents: 200000, source: 'email' });
+    expect(suggestions.find((s) => s.placeId === other)).toBeUndefined();
+    expect(balanceFromStoredEmail('You spent SGD 12.34 at SHOP')).toBeNull();
+    expect(balanceFromStoredEmail('Total balance S$1,234.56')).toBe(123456);
+    expect(balanceFromStoredEmail('No money words here 123.45')).toBeNull();
   });
 
   it('puts costly debt before investing once the buffer is there', () => {
