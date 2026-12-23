@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { runMigrations } from '../../src/server/db/migrations.js';
-import { addMonths, CfoService, flowKind, yearsToTarget } from '../../src/server/services/cfo-service.js';
+import { addMonths, CfoService, flowKind } from '../../src/server/services/cfo-service.js';
 import { extractAsAtMonth, extractStatementDateUnderHeading } from '../../src/server/adapters/singapore/statement-dates.js';
 import { sgDate } from '../../src/server/lib/sg-time.js';
 
@@ -47,7 +47,7 @@ describe('CfoService', () => {
     expect(s.netWorth).toMatchObject({ cents: null, complete: false });
     expect(s.flow.savingsRate).toBeNull();
     expect(s.runway.months).toBeNull();
-    expect(s.freedom.progress).toBeNull();
+    expect(s.plan.levels.map((level) => level.yearlyCents)).toEqual([null, null, null, null, null]);
   });
 
   it('works out the rates from complete months', () => {
@@ -56,9 +56,11 @@ describe('CfoService', () => {
     expect(s.flow.basis).toEqual(['2026-04', '2026-05', '2026-06']);
     expect(s.flow.savingsRate).toBeCloseTo(0.4);
     expect(s.runway.months).toBeCloseTo(2);
-    expect(s.freedom.targetCents).toBe(3_000_00 * 12 * 25);
+    // Food starts as half essential, half comfort, and vitality takes half of the comfort.
+    expect(s.plan.levels.map((level) => level.yearlyCents)).toEqual([18_000_00, 27_000_00, 36_000_00, null, null]);
+    expect(s.plan.levels[2]!.neededCents).toBe(36_000_00 * 25);
     expect(s.netWorth).toMatchObject({ cents: 6_000_00, complete: true });
-    expect(s.stage.id).toBe('buffer');
+    expect(s.action.kind).toBe('build-buffer');
     expect(s.action.evidence).toContain('2.0 months');
   });
 
@@ -86,7 +88,8 @@ describe('CfoService', () => {
     const s = cfo.snapshot();
     expect(s.flow).toMatchObject({ complete: false, savingsRate: null, monthlyInCents: null, monthlyOutCents: null });
     expect(s.runway.months).toBeNull();
-    expect(s.freedom.targetCents).toBeNull();
+    expect(s.plan).toMatchObject({ current: null, fundsCents: null });
+    expect(s.plan.provisional.length).toBeGreaterThan(0);
     expect(s.action.kind).toBe('sort-income');
   });
 
@@ -149,7 +152,6 @@ describe('CfoService', () => {
     expect(s.places[0]).toMatchObject({ status: 'behind', missingMonths: ['2026-07', '2026-08', '2026-09'] });
     expect(s.flow.current).toBe(false);
     expect(s.runway.complete).toBe(false);
-    expect(s.stage.id).toBe('truth');
     expect(s.action).toMatchObject({ kind: 'add-statements', placeIds: ['bank'] });
     expect(s.action.evidence).toContain('Jul 2026 to Sept 2026'.replace('Sept', new Date(Date.UTC(2026, 8, 1)).toLocaleDateString('en-SG', { month: 'short' })));
   });
@@ -206,23 +208,28 @@ describe('CfoService', () => {
     const id = cfo.savePlace({ name: 'Broker', kind: 'invested', lastNoticeAt: at('2026-07-03') });
     let s = cfo.snapshot();
     expect(s.netWorth).toMatchObject({ complete: false, missing: ['Broker'], cents: null });
-    expect(s.freedom.yearsLeft).toBeNull();
+    expect(s.plan.stillNeededCents).toBeNull();
     expect(s.action).toMatchObject({ kind: 'enter-balances', placeIds: [id] });
-    expect(s.action.evidence).toContain('3 Jul 2026');
+    expect(s.action.evidence).toContain('1 of 2 places');
 
     expect(cfo.recordBalance(id, 90_000_00, NOW)).toBe(true);
     s = cfo.snapshot();
     expect(s.netWorth).toMatchObject({ complete: true, cents: 96_000_00 });
-    expect(s.freedom.yearsLeft).toBeGreaterThan(0);
+    expect(s.plan.provisional).toEqual(['Only 3 full months to go on.']);
     expect(cfo.recordBalance('nope', 1, NOW)).toBe(false);
   });
 
-  it('keeps retirement money in net worth but out of the freedom funds', () => {
+  it('keeps retirement money in net worth but out of the money that pays for a level', () => {
     healthy();
     cfo.recordBalance(cfo.savePlace({ name: 'CPF', kind: 'retirement' }), 50_000_00, NOW);
     const s = cfo.snapshot();
     expect(s.netWorth.cents).toBe(56_000_00);
-    expect(s.freedom.fundsCents).toBe(6_000_00);
+    for (const month of ['01', '02', '03']) {
+      statement('bank', `2026-${month}-01`, `2026-${month}-28`, 0, 0);
+      tx('bank', `2026-${month}-10`, -3_000_00, 'expenses.personal-expenses.food');
+    }
+    const plan = cfo.snapshot().plan;
+    expect(plan).toMatchObject({ provisional: [], fundsCents: 6_000_00, next: 'security', stillNeededCents: 18_000_00 * 25 - 6_000_00 });
   });
 
   it('listing a place again keeps its balance and its newest notice', () => {
@@ -236,10 +243,10 @@ describe('CfoService', () => {
 
   it('puts costly debt before investing once the buffer is there', () => {
     healthy(40_000_00);
-    expect(cfo.snapshot().stage.id).toBe('invest');
+    expect(cfo.snapshot().action.kind).not.toBe('clear-debt');
     cfo.recordBalance(cfo.savePlace({ name: 'Loan', kind: 'debt', annualRateBps: 800 }), 5_000_00, NOW);
     const s = cfo.snapshot();
-    expect(s.stage.id).toBe('debt');
+    expect(s.action.kind).toBe('clear-debt');
     expect(s.netWorth.cents).toBe(35_000_00);
   });
 });
@@ -254,10 +261,8 @@ describe('small rules', () => {
     expect(flowKind(null, 5, 'PAYMENT RECEIVED', true)).toBe('moved');
     expect(flowKind(null, -20_000_000, 'HOUSE', false)).toBe('moved');
   });
-  it('counts months and years', () => {
+  it('counts months', () => {
     expect(addMonths('2026-01', -1)).toBe('2025-12');
-    expect(yearsToTarget(100, 0, 100)).toBe(0);
-    expect(yearsToTarget(0, 0, 100)).toBeNull();
   });
   it('dates DBS statements that have no transactions', () => {
     const month = extractAsAtMonth('Account Summary as at 31 Jul 2026\nTransaction Details as at 31 Jul 2026');

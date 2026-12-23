@@ -30,6 +30,7 @@ describe('ImportService', () => {
 
     const pipelineService = {
       processDocument: async () => ({ transactionsCreated: 2, transactionsMerged: 1 }),
+      resolveAccountForHint: () => 'account-1',
     } as any;
     const registry = { findBestAdapter: async () => ({ adapter: adapters[0]!, confidence: 0.9 }) } as any;
     service = new ImportService(db, documentStore, registry, pipelineService);

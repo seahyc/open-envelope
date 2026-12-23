@@ -1,11 +1,13 @@
 import crypto from 'crypto';
 import type Database from 'better-sqlite3';
 import { normalizeMerchantKey } from '../categoriser/normalize.js';
+import { HOME_FIT_OUT } from '../categoriser/evidence.js';
 import { hh } from '../lib/tenancy.js';
+import { buildPlan, LEVELS, PlanSettingsStore, type Plan } from './levels.js';
 
 /**
  * The owner's money in one set of facts: what they are worth, what came in and went out, how long the
- * cash lasts, how far financial freedom is, and one next step. Every figure is computed here, from
+ * cash lasts, which of the five levels it pays for, and one next step. Every figure is computed here, from
  * statements and dated balances; none comes from a model. A headline that would rest on
  * missing, old or unreconciled accounts is null, and `missing` says what it waits for.
  */
@@ -13,11 +15,6 @@ import { hh } from '../lib/tenancy.js';
 export const WEALTH_KINDS = ['cash', 'invested', 'retirement', 'property', 'debt'] as const;
 export type WealthKind = (typeof WEALTH_KINDS)[number];
 
-/** Yearly withdrawal the freedom number assumes: 4%, so 25 years of spending. */
-export const WITHDRAWAL_RATE = 0.04;
-/** Growth after inflation assumed when estimating the years left. */
-export const REAL_RETURN = 0.04;
-export const TARGET_SAVINGS_RATE = 0.2;
 export const TARGET_RUNWAY_MONTHS = 6;
 /** Debt that costs more than this is cleared before investing. */
 export const BAD_DEBT_BPS = 500;
@@ -29,6 +26,7 @@ export const ONE_OFF_INCOME_SHARE = 0.2;
 const REGULAR_MONTHS = 3;
 const FLOW_MONTHS = 3;
 const UNSORTED_IN_SHARE = 0.05;
+const UNSORTED_SPEND_SHARE = 0.05;
 const BALANCE_STALE_DAYS = 62;
 /** Banks issue a month's statement by about this day of the next month. */
 const STATEMENTS_OUT_BY_DAY = 12;
@@ -37,15 +35,11 @@ const SGT_MS = 8 * 3_600_000;
 /** Statement dates are day-level and some banks close a month a day or two early. */
 const EDGE_MS = 3 * DAY_MS;
 
-export type StageId = 'truth' | 'leaks' | 'buffer' | 'debt' | 'invest' | 'freedom';
-export const STAGES: Array<{ id: StageId; label: string }> = [
-  { id: 'truth', label: 'Know the truth' },
-  { id: 'leaks', label: 'Stop leaks' },
-  { id: 'buffer', label: 'Build the buffer' },
-  { id: 'debt', label: 'Clear bad debt' },
-  { id: 'invest', label: 'Invest on autopilot' },
-  { id: 'freedom', label: 'Freedom' },
-];
+/** A cut this large is a fair test of what trimming a category would do. */
+const TRIM = 0.1;
+/** Fewer months than this say little about a year. */
+const YEAR_BASIS_MIN = 6;
+const STRIP_MONTHS = 9;
 
 export type PlaceStatus = 'current' | 'behind' | 'no-data';
 
@@ -62,6 +56,8 @@ export interface CfoPlace {
   missingMonths: string[];
   /** Months whose statement does not add up. They are left out of every figure. */
   unreconciledMonths: string[];
+  /** The last months, oldest first, for accounts fed by statements. */
+  months: Array<{ month: string; state: 'have' | 'missing' | 'unbalanced' }>;
   /** Newest transaction known, which bank alerts can carry past the last statement. */
   latestTransactionAt: number | null;
   lastNoticeAt: number | null;
@@ -81,7 +77,7 @@ export interface CfoMonth {
 }
 
 export interface CfoAction {
-  kind: 'enter-balances' | 'add-statements' | 'add-place' | 'sort-income' | 'cut-category' | 'build-buffer' | 'clear-debt' | 'invest-surplus' | 'review-yearly';
+  kind: 'enter-balances' | 'add-statements' | 'add-place' | 'sort-income' | 'cut-category' | 'build-buffer' | 'clear-debt' | 'invest-surplus' | 'name-luxuries';
   title: string;
   evidence: string;
   placeIds: string[];
@@ -126,19 +122,12 @@ export interface CfoSnapshot {
     largestCategory: { label: string; share: number } | null;
   };
   runway: { months: number | null; cashCents: number | null; complete: boolean };
-  freedom: {
-    targetCents: number | null;
-    fundsCents: number | null;
-    progress: number | null;
-    yearsLeft: number | null;
-    complete: boolean;
-    assumptions: string[];
-  };
-  stage: { id: StageId; index: number; label: string; of: number };
+  plan: Plan;
   action: CfoAction;
   places: CfoPlace[];
 }
 
+interface YearOfSpending { months: string[]; byCategory: Map<string, number>; unsortedCents: number; totalCents: number }
 interface PeriodRow { start_date: number; end_date: number; opening_balance_cents: number; closing_balance_cents: number; status: string }
 interface Coverage { from: number; to: number; missingMonths: string[]; unreconciledMonths: string[]; latest: PeriodRow | null; startsAtZero: boolean }
 
@@ -179,6 +168,15 @@ function listNames(names: string[]): string {
   if (names.length <= 1) return names[0] ?? '';
   if (names.length <= 3) return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
   return `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
+}
+
+function monthStrip(coverage: Coverage, expected: string): CfoPlace['months'] {
+  const first = coverage.latest ? monthOf(coverage.from) : expected;
+  const from = addMonths(expected, 1 - STRIP_MONTHS);
+  return monthsBetween(first > from ? first : from, expected).map((month) => ({
+    month,
+    state: coverage.unreconciledMonths.includes(month) ? 'unbalanced' : !coverage.latest || coverage.missingMonths.includes(month) ? 'missing' : 'have',
+  }));
 }
 
 const under = (category: string, root: string) => category === root || category.startsWith(`${root}.`);
@@ -223,17 +221,29 @@ export class CfoService {
     const spend = flow.monthlyOutCents !== null && flow.monthlyOutCents > 0 ? flow.monthlyOutCents : null;
     const runwayMonths = cashCents !== null && spend ? Math.max(0, cashCents / spend) : null;
 
-    const fundsCents = complete ? total(['cash', 'card', 'invested', 'debt']) : null;
-    const targetCents = spend ? Math.round((spend * 12) / WITHDRAWAL_RATE) : null;
-    const progress = targetCents && fundsCents !== null ? Math.max(0, fundsCents / targetCents) : null;
+    const { year, ...shown } = flow;
+    const unsortedShare = year.totalCents > 0 ? year.unsortedCents / year.totalCents : 0;
+    const provisional = [
+      ...(!flow.complete ? ['Some recent months or accounts are missing.'] : []),
+      ...(year.months.length > 0 && year.months.length < YEAR_BASIS_MIN ? [`Only ${year.months.length} full month${year.months.length === 1 ? '' : 's'} to go on.`] : []),
+      ...(unsortedShare >= UNSORTED_SPEND_SHARE ? [`${Math.round(unsortedShare * 100)}% of the spending has no category yet. It counts from Independence up.`] : []),
+    ];
+    const plan = buildPlan({
+      byCategory: year.byCategory,
+      unsortedCents: year.unsortedCents,
+      months: year.months,
+      settings: new PlanSettingsStore(this.db).read(household),
+      // Loans are not taken off here: their repayments are already in the yearly cost.
+      fundsCents: complete ? total(['cash', 'card', 'invested']) : null,
+      provisional,
+    });
     const saved = flow.monthlyInCents !== null && flow.monthlyOutCents !== null ? flow.monthlyInCents - flow.monthlyOutCents : null;
 
     const facts = {
-      now, expected, places, missing, behind, unlisted, flow, runwayMonths, cashCents, spend, progress, saved,
+      now, expected, places, missing, behind, unlisted, flow: shown, runwayMonths, spend, saved, plan,
       debts: entered.filter((row) => row.place.kind === 'debt' && (row.place.balanceCents ?? 0) < 0),
     };
-    const { stage, action } = this.nextStep(facts);
-    const index = STAGES.findIndex((s) => s.id === stage);
+    const action = this.nextStep(facts);
 
     return {
       asOf: now,
@@ -247,28 +257,13 @@ export class CfoService {
         behind: behind.map((p) => p.name),
         unlisted,
       },
-      flow,
+      flow: shown,
       runway: {
         months: runwayMonths,
         cashCents,
         complete: runwayMonths !== null,
       },
-      freedom: {
-        targetCents,
-        fundsCents,
-        progress,
-        // An estimate from a partial picture would only mislead, so there is none.
-        yearsLeft: complete && targetCents && fundsCents !== null && saved !== null
-          ? yearsToTarget(fundsCents, saved * 12, targetCents)
-          : null,
-        complete: complete && flow.complete,
-        assumptions: [
-          'Freedom number = 25 times a year of everyday spending, which is a 4% yearly withdrawal.',
-          'It counts cash and investments, less cards and loans. Property, CPF and SRS are left out because they are locked or lived in.',
-          'Years left assume 4% growth a year after inflation and the same saving each month.',
-        ],
-      },
-      stage: { id: stage, index, label: STAGES[index]!.label, of: STAGES.length },
+      plan,
       action,
       places,
     };
@@ -335,6 +330,7 @@ export class CfoService {
           status: closing === null ? 'no-data' : coverage.missingMonths.length + coverage.unreconciledMonths.length > 0 ? 'behind' : 'current',
           missingMonths: coverage.missingMonths,
           unreconciledMonths: coverage.unreconciledMonths,
+          months: monthStrip(coverage, expected),
           latestTransactionAt: newest.t,
           lastNoticeAt: null,
         },
@@ -401,6 +397,7 @@ export class CfoService {
         status: row.balance_cents === null ? 'no-data' : now - row.as_of! > BALANCE_STALE_DAYS * DAY_MS ? 'behind' : 'current',
         missingMonths: [],
         unreconciledMonths: [],
+        months: [],
         latestTransactionAt: null,
         lastNoticeAt: row.last_notice_at || null,
       },
@@ -422,11 +419,11 @@ export class CfoService {
   }
 
   /** Months in which every cash and card account is proved complete, and what moved in them. */
-  private flow(household: string, ledger: Array<{ place: CfoPlace; coverage: Coverage }>, expected: string, leavesOut: string[]): CfoSnapshot['flow'] {
+  private flow(household: string, ledger: Array<{ place: CfoPlace; coverage: Coverage }>, expected: string, leavesOut: string[]): CfoSnapshot['flow'] & { year: YearOfSpending } {
     const spending = ledger.filter((row) => row.place.kind === 'cash' || row.place.kind === 'card');
     const covered = spending.filter((row) => row.coverage.latest);
     const months: CfoMonth[] = [];
-    const spent: Array<{ row: CfoMonth; cents: number; payee: string; category: string | null }> = [];
+    const spent: Array<{ row: CfoMonth; cents: number; payee: string; category: string | null; text: string }> = [];
     if (covered.length > 0 && covered.length === spending.length) {
       // An account that opens on zero began then; any other has history we have not seen.
       const from = monthOf(Math.max(...covered.filter((r) => !r.coverage.startsAtZero).map((r) => r.coverage.from),
@@ -448,7 +445,7 @@ export class CfoService {
           const kind = flowKind(tx.category, tx.amount_cents, tx.merchant_text, cardIds.has(tx.account_id));
           if (kind === 'in') row.inCents += tx.amount_cents;
           else if (kind === 'out' || kind === 'unsorted-out') {
-            spent.push({ row, cents: -tx.amount_cents, payee: normalizeMerchantKey(tx.merchant_text) || tx.merchant_text, category: tx.category });
+            spent.push({ row, cents: -tx.amount_cents, payee: normalizeMerchantKey(tx.merchant_text) || tx.merchant_text, category: tx.category, text: tx.merchant_text });
           } else if (kind === 'unsorted-in') row.unsortedInCents += tx.amount_cents;
         }
         months.push(row);
@@ -461,8 +458,9 @@ export class CfoService {
       if (Math.abs(cents) > large) largeMonths.set(payee, (largeMonths.get(payee) ?? new Set()).add(row.month));
     }
     const everyday: Array<{ month: string; category: string; cents: number }> = [];
-    for (const { row, cents, payee, category } of spent) {
-      if (Math.abs(cents) > large && largeMonths.get(payee)!.size < REGULAR_MONTHS) {
+    for (const { row, cents, payee, category, text } of spent) {
+      const oneLarge = Math.abs(cents) > large && largeMonths.get(payee)!.size < REGULAR_MONTHS;
+      if (oneLarge || HOME_FIT_OUT.test(normalizeMerchantKey(text))) {
         row.oneOffCents += cents;
         continue;
       }
@@ -471,6 +469,14 @@ export class CfoService {
       else row.unsortedOutCents += cents;
     }
     const basis = months.slice(-FLOW_MONTHS);
+    const yearMonths = months.slice(-12);
+    const year: YearOfSpending = {
+      months: yearMonths.map((m) => m.month),
+      byCategory: new Map(),
+      unsortedCents: yearMonths.reduce((acc, m) => acc + m.unsortedOutCents, 0),
+      totalCents: yearMonths.reduce((acc, m) => acc + m.outCents, 0),
+    };
+    for (const e of everyday) if (year.months.includes(e.month)) year.byCategory.set(e.category, (year.byCategory.get(e.category) ?? 0) + e.cents);
     const sum = (pick: (m: CfoMonth) => number) => basis.reduce((acc, m) => acc + pick(m), 0);
     const byCategory = new Map<string, number>();
     for (const e of everyday) if (basis.some((m) => m.month === e.month)) byCategory.set(e.category, (byCategory.get(e.category) ?? 0) + e.cents);
@@ -483,7 +489,8 @@ export class CfoService {
     // Income that is not sorted could be anything from pay to a loan, so more than a little of it blocks the averages.
     const complete = current && leavesOut.length === 0 && unsortedInCents <= totalIn * UNSORTED_IN_SHARE;
     return {
-      months: months.slice(-12),
+      year,
+      months: yearMonths,
       basis: basis.map((m) => m.month),
       current,
       complete,
@@ -505,129 +512,104 @@ export class CfoService {
 
   private nextStep(f: {
     now: number; expected: string; places: CfoPlace[]; missing: CfoPlace[]; behind: CfoPlace[]; unlisted: string[];
-    flow: CfoSnapshot['flow']; runwayMonths: number | null; cashCents: number | null; spend: number | null;
-    progress: number | null; saved: number | null; debts: Array<{ place: CfoPlace; rateBps: number | null }>;
-  }): { stage: StageId; action: CfoAction } {
+    flow: CfoSnapshot['flow']; runwayMonths: number | null; spend: number | null; saved: number | null; plan: Plan;
+    debts: Array<{ place: CfoPlace; rateBps: number | null }>;
+  }): CfoAction {
     const entered = [...f.missing, ...f.behind].filter((p) => p.source === 'entered');
     if (entered.length > 0) {
       const never = entered.filter((p) => p.balanceCents === null);
-      const notices = never.map((p) => p.lastNoticeAt).filter((t): t is number => t !== null);
       return {
-        stage: 'truth',
-        action: {
-          kind: 'enter-balances',
-          title: `Enter ${entered.length === 1 ? 'the balance' : `${entered.length} balances`} for ${listNames(entered.map((p) => p.name))}`,
-          evidence: never.length > 0
-            ? `Net worth leaves out ${never.length} of ${f.places.length} places.${notices.length ? ` ${notices.length} of them said a statement was ready, most recently on ${dayName(Math.max(...notices))}.` : ''}`
-            : `These balances are more than ${BALANCE_STALE_DAYS} days old.`,
-          placeIds: entered.map((p) => p.id),
-        },
+        kind: 'enter-balances',
+        title: `Enter ${entered.length === 1 ? 'the balance' : `${entered.length} balances`} for ${listNames(entered.map((p) => p.name))}`,
+        evidence: never.length > 0
+          ? `Your level can’t be worked out while ${never.length} of ${f.places.length} places ${never.length === 1 ? 'has' : 'have'} no balance.`
+          : `These balances are more than ${BALANCE_STALE_DAYS} days old.`,
+        placeIds: entered.map((p) => p.id),
       };
     }
     const short = f.places.filter((p) => p.source === 'statements' && p.status !== 'current');
     if (short.length > 0) {
       const months = [...new Set(short.flatMap((p) => [...p.missingMonths, ...p.unreconciledMonths]))].sort();
       return {
-        stage: 'truth',
-        action: {
-          kind: 'add-statements',
-          title: `Add statements for ${listNames(short.map((p) => p.name))}`,
-          evidence: `${months.length ? `Missing ${monthRange(months)}. ` : ''}${f.flow.basis.length
-            ? `Income and spending are complete only up to ${monthName(f.flow.basis[f.flow.basis.length - 1]!)}.`
-            : 'No month is complete yet, so income and spending cannot be worked out.'}`,
-          placeIds: short.map((p) => p.id),
-        },
+        kind: 'add-statements',
+        title: `Add statements for ${listNames(short.map((p) => p.name))}`,
+        evidence: `${months.length ? `Missing ${monthRange(months)}. ` : ''}${f.flow.basis.length
+          ? `Income and spending are complete only up to ${monthName(f.flow.basis[f.flow.basis.length - 1]!)}.`
+          : 'No month is complete yet, so income and spending cannot be worked out.'}`,
+        placeIds: short.map((p) => p.id),
       };
     }
     if (f.unlisted.length > 0) {
       return {
-        stage: 'truth',
-        action: {
-          kind: 'add-place',
-          title: `Add ${f.unlisted[0]}`,
-          evidence: 'If it is a home, add it as property and add any loan as debt. Net worth stays hidden until it is listed.',
-          placeIds: [],
-        },
+        kind: 'add-place',
+        title: `Add ${f.unlisted[0]}`,
+        evidence: 'If it is a home, add it as property and add any loan as debt. Net worth stays hidden until it is listed.',
+        placeIds: [],
       };
     }
     if (!f.flow.complete) {
       return {
-        stage: 'truth',
-        action: {
-          kind: 'sort-income',
-          title: f.flow.leavesOut.length > 0 ? `Add statements for ${listNames(f.flow.leavesOut)}` : 'Say what your unsorted deposits are',
-          evidence: 'Your savings rate, runway and freedom number wait for this, because a figure from part of the picture would be wrong.',
-          placeIds: [],
-        },
+        kind: 'sort-income',
+        title: f.flow.leavesOut.length > 0 ? `Add statements for ${listNames(f.flow.leavesOut)}` : 'Say what your unsorted deposits are',
+        evidence: 'Your level waits for this, because a figure from part of the picture would be wrong.',
+        placeIds: [],
       };
     }
     const pct = (value: number) => `${Math.round(value * 100)}%`;
-    if (f.flow.savingsRate === null || f.flow.savingsRate < TARGET_SAVINGS_RATE) {
-      const top = f.flow.largestCategory;
+    const top = f.flow.largestCategory;
+    if (f.saved === null || f.saved <= 0 || f.flow.savingsRate === null) {
       return {
-        stage: 'leaks',
-        action: {
-          kind: 'cut-category',
-          title: top ? `Look for cuts in ${top.label}` : 'Sort your spending so the leaks show',
-          evidence: `${f.flow.savingsRate === null ? 'No income is recorded' : f.flow.savingsRate < 0 ? `Everyday spending was ${pct(1 - f.flow.savingsRate)} of income` : `You kept ${pct(f.flow.savingsRate)} of income`} over ${monthRange(f.flow.basis)}, before one-off costs; the target is ${pct(TARGET_SAVINGS_RATE)}.${top ? ` ${top.label} was ${pct(top.share)} of spending, the largest part.` : ''}`,
-          placeIds: [],
-        },
+        kind: 'cut-category',
+        title: top ? `Look for cuts in ${top.label}` : 'Sort your spending so the leaks show',
+        evidence: `${f.flow.savingsRate === null ? 'No income is recorded' : `Everyday spending was ${pct(1 - f.flow.savingsRate)} of income`} over ${monthRange(f.flow.basis)}, before one-off costs, so nothing moves toward a level.${top ? ` ${top.label} was ${pct(top.share)} of spending, the largest part.` : ''}`,
+        placeIds: [],
       };
     }
     if (f.runwayMonths !== null && f.runwayMonths < TARGET_RUNWAY_MONTHS) {
-      const wait = f.saved && f.saved > 0 ? Math.ceil(((TARGET_RUNWAY_MONTHS - f.runwayMonths) * f.spend!) / f.saved) : null;
+      const wait = Math.ceil(((TARGET_RUNWAY_MONTHS - f.runwayMonths) * f.spend!) / f.saved);
       return {
-        stage: 'buffer',
-        action: {
-          kind: 'build-buffer',
-          title: `Grow cash to ${TARGET_RUNWAY_MONTHS} months of spending`,
-          evidence: `Cash covers ${f.runwayMonths.toFixed(1)} months.${wait ? ` At the current saving rate that takes about ${wait} more month${wait === 1 ? '' : 's'}.` : ''}`,
-          placeIds: [],
-        },
+        kind: 'build-buffer',
+        title: `Grow cash to ${TARGET_RUNWAY_MONTHS} months of spending`,
+        evidence: `Cash covers ${f.runwayMonths.toFixed(1)} months. At the current saving rate that takes about ${wait} more month${wait === 1 ? '' : 's'}.`,
+        placeIds: [],
       };
     }
     const bad = f.debts.filter((d) => (d.rateBps ?? 0) >= BAD_DEBT_BPS).sort((a, b) => b.rateBps! - a.rateBps!)[0];
     if (bad) {
       return {
-        stage: 'debt',
-        action: {
-          kind: 'clear-debt',
-          title: `Pay down ${bad.place.name} first`,
-          evidence: `It costs ${(bad.rateBps! / 100).toFixed(1)}% a year, the most of any debt here.`,
-          placeIds: [bad.place.id],
-        },
+        kind: 'clear-debt',
+        title: `Pay down ${bad.place.name} first`,
+        evidence: `It costs ${(bad.rateBps! / 100).toFixed(1)}% a year, the most of any debt here.`,
+        placeIds: [bad.place.id],
       };
     }
-    if (f.progress === null || f.progress < 1) {
-      const spare = f.runwayMonths !== null && f.runwayMonths > TARGET_RUNWAY_MONTHS + 1;
+    const next = LEVELS.find((level) => level.id === f.plan.next);
+    if (!next || f.plan.levels.find((level) => level.id === next.id)!.yearlyCents === null) {
       return {
-        stage: 'invest',
-        action: {
-          kind: 'invest-surplus',
-          title: spare ? `Invest the cash above ${TARGET_RUNWAY_MONTHS} months of spending` : 'Invest what you save each month, automatically',
-          evidence: `Cash covers ${f.runwayMonths?.toFixed(1) ?? 'an unknown number of'} months and you keep ${pct(f.flow.savingsRate)} of income.`,
-          placeIds: [],
-        },
+        kind: 'name-luxuries',
+        title: next ? `Name what ${next.name} means to you` : 'Check the plan once a year',
+        evidence: next ? 'Every level with a price is paid for. The next one needs a list from you.' : 'Your money covers all five levels.',
+        placeIds: [],
+      };
+    }
+    // Which moves the next level closer in a year: investing what is saved, or trimming the largest cost?
+    const dollars = (cents: number) => `S$${Math.round(cents / 100).toLocaleString('en-SG')}`;
+    const saving = f.saved * 12;
+    const cost = top ? top.share * f.spend! * 12 * TRIM : 0;
+    const trimmed = cost + cost / f.plan.settings.withdrawalRate;
+    if (top && trimmed > saving) {
+      return {
+        kind: 'cut-category',
+        title: `Trim ${top.label} by ${pct(TRIM)}`,
+        evidence: `It saves ${dollars(cost)} a year and lowers what your lifestyle needs by ${dollars(cost / f.plan.settings.withdrawalRate)}. A year of saving adds ${dollars(saving)}.`,
+        placeIds: [],
       };
     }
     return {
-      stage: 'freedom',
-      action: {
-        kind: 'review-yearly',
-        title: 'Check the plan once a year',
-        evidence: `Your funds cover ${pct(f.progress)} of the freedom number.`,
-        placeIds: [],
-      },
+      kind: 'invest-surplus',
+      title: 'Invest what you save each month, automatically',
+      evidence: `You keep ${pct(f.flow.savingsRate)} of income: ${dollars(saving)} a year toward ${next.name}.`,
+      placeIds: [],
     };
   }
-}
-
-/** Whole years until `funds`, growing and topped up yearly, reaches `target`; null if it never does. */
-export function yearsToTarget(funds: number, yearlySaving: number, target: number): number | null {
-  let value = funds;
-  for (let year = 0; year <= 80; year++) {
-    if (value >= target) return year;
-    value = value * (1 + REAL_RETURN) + yearlySaving;
-  }
-  return null;
 }

@@ -1133,6 +1133,25 @@ export const migrations: Migration[] = [
       ALTER TABLE location_devices ADD COLUMN revoked_at INTEGER;
     `,
   },
+  {
+    // The owner's choices for the five levels: what each category counts as, the withdrawal rate, and the luxuries they name.
+    // sort_later holds payees the owner is not sure about, so they are not asked again every visit.
+    version: 29,
+    name: 'plan_settings',
+    up: `
+      CREATE TABLE IF NOT EXISTS plan_settings (
+        household_id TEXT PRIMARY KEY,
+        settings TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sort_later (
+        household_id TEXT NOT NULL,
+        payee_key TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (household_id, payee_key)
+      );
+    `,
+  },
 ];
 
 export function runMigrations(

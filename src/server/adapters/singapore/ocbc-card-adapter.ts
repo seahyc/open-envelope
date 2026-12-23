@@ -82,7 +82,7 @@ export class OcbcCardAdapter implements Adapter {
   }
 
   private extractAccountHint(text: string): string {
-    const labelled = text.match(/Card Number[:\s]+([\d\s-]+)/i);
+    const labelled = text.match(/Card Number[:\s]+(\d[\d\s-]{2,}\d)/i);
     if (labelled) {
       return `card-${last4FromDigits(labelled[1]!)}`;
     }

@@ -3,7 +3,9 @@ import type { DocumentStore } from '../storage/document-store.js';
 import type { ImportResult } from '../../shared/types.js';
 import type { AdapterRegistry } from '../adapters/registry.js';
 import type { PipelineService } from './pipeline-service.js';
-import type { StatementPeriod } from '../adapters/adapter.js';
+import type { ParsedObservation, StatementPeriod } from '../adapters/adapter.js';
+import { isLockedPdf } from '../lib/pdf-text-extractor.js';
+import { StatementGuard } from './statement-guard.js';
 import crypto from 'crypto';
 import { PipelineRecorder, timedStage } from '../pipeline/recorder.js';
 import { defineStage } from '../pipeline/runner.js';
@@ -33,14 +35,28 @@ export class ImportService {
   }
 
   async import(filename: string, content: Buffer): Promise<ImportResult> {
+    if (await isLockedPdf(content)) {
+      // Not kept: nothing in it can be read, and the unlocked copy is a different file.
+      return {
+        documentHash: '', observationsCreated: 0, observationsDuplicate: 0, transactionsCreated: 0, transactionsMerged: 0,
+        errors: ['This PDF is locked with a password.'], outcome: 'locked',
+      };
+    }
     const doc = await this.documentStore.store(filename, content);
     
     const existingDoc = this.db.prepare(
       'SELECT hash FROM raw_documents WHERE hash = ? AND household_id = ?'
     ).get(doc.hash, hh()) as { hash: string } | undefined;
 
-    if (existingDoc) {
+    // A file nobody could read before is tried again: the reader may have learnt its format since.
+    const wasRead = existingDoc && this.db.prepare(`
+      SELECT 1 FROM observations WHERE document_hash = ? UNION SELECT 1 FROM statement_periods WHERE document_hash = ?
+      UNION SELECT 1 FROM review_queue WHERE document_hash = ? AND reason = 'statement_conflict' LIMIT 1
+    `).get(doc.hash, doc.hash, doc.hash);
+    if (existingDoc && wasRead) {
       return {
+        alreadyHad: true,
+        outcome: 'already-had',
         documentHash: doc.hash,
         observationsCreated: 0,
         observationsDuplicate: 0,
@@ -55,7 +71,7 @@ export class ImportService {
     const ctx = { runId, documentHash: doc.hash, filename };
     const ingest = defineStage(stageMeta('ingest'), async () => {
       this.db.prepare(`
-        INSERT INTO raw_documents (hash, household_id, filename, mime_type, uploaded_at, size_bytes)
+        INSERT OR IGNORE INTO raw_documents (hash, household_id, filename, mime_type, uploaded_at, size_bytes)
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(doc.hash, hh(), doc.filename, doc.mimeType, doc.uploadedAt, doc.sizeBytes);
       return stageResult(doc.hash, { inputCount: 1, outputCount: 1 });
@@ -89,6 +105,7 @@ export class ImportService {
         transactionsCreated: pipelineResult.transactionsCreated,
         transactionsMerged: pipelineResult.transactionsMerged,
         errors: ['No adapter found'],
+        outcome: 'unreadable',
       };
     }
 
@@ -124,13 +141,29 @@ export class ImportService {
         });
       });
       const parseOutcome = await timedStage(this.recorder, runId, parse.name, parse.version, () => parse.run(null, ctx));
-      const parsedObservations = parseOutcome.output.observations;
-      const periods = parseOutcome.output.periods;
+      const checked = this.withoutRepeats(doc.hash, parseOutcome.output.observations, parseOutcome.output.periods);
+      const parsedObservations = checked.observations;
+      const periods = checked.periods;
       
       let created = 0;
-      let duplicate = 0;
+      let duplicate = parseOutcome.output.observations.length - parsedObservations.length;
 
       const errors: string[] = [];
+      for (const conflict of checked.conflicts) {
+        const message = `A different statement for ${conflict.account} ending ${conflict.ends} is already here, so this one was not added.`;
+        errors.push(message);
+        this.db.prepare(`
+          INSERT INTO review_queue (id, household_id, observation_id, document_hash, reason, detail, created_at)
+          VALUES (?, ?, NULL, ?, 'statement_conflict', ?, ?)
+        `).run(crypto.randomBytes(8).toString('hex'), hh(), doc.hash, message, Date.now());
+      }
+      if (checked.repeated && parsedObservations.length === 0 && periods.length === 0) {
+        this.recorder.finishRun(runId, errors.length > 0 ? 'error' : 'success', { documentHash: doc.hash, adapterName: adapter.name });
+        return {
+          documentHash: doc.hash, observationsCreated: 0, observationsDuplicate: duplicate, transactionsCreated: 0, transactionsMerged: 0,
+          errors, adapterName: adapter.name, alreadyHad: errors.length === 0, outcome: errors.length > 0 ? 'conflict' : 'already-had',
+        };
+      }
 
       for (const statementPeriod of periods) {
         const hint = statementPeriod.accountHint || parsedObservations[0]?.accountHint || '';
@@ -275,6 +308,7 @@ export class ImportService {
         errors,
         adapterName: adapter.name,
         hasStatementPeriod: periods.length > 0,
+        outcome: checked.conflicts.length > 0 ? 'conflict' : created + duplicate + periods.length === 0 ? 'unreadable' : 'added',
       };
     } catch (error) {
       this.recorder.finishRun(runId, 'error', {
@@ -291,6 +325,43 @@ export class ImportService {
         errors: [error instanceof Error ? error.message : String(error)],
       };
     }
+  }
+
+  /** Leaves out the parts of a file that are already here in another file, and the parts that contradict it. */
+  private withoutRepeats(documentHash: string, observations: ParsedObservation[], periods: StatementPeriod[]): {
+    observations: ParsedObservation[]; periods: StatementPeriod[]; repeated: boolean; conflicts: Array<{ account: string; ends: string }>;
+  } {
+    const accountOf = (hint: string, hash: string) => this.pipelineService.resolveAccountForHint(hint, hash);
+    const guard = new StatementGuard(this.db, accountOf);
+    const accounts = new Map([...new Set(observations.map((line) => line.accountHint))].map((hint) => [hint, accountOf(hint, documentHash)]));
+    const dropped = new Set<ParsedObservation>();
+    const kept: StatementPeriod[] = [];
+    const conflicts: Array<{ account: string; ends: string }> = [];
+    const periodAccount = (period: StatementPeriod) => accountOf(period.accountHint || observations[0]?.accountHint || '', documentHash);
+    for (const period of periods) {
+      const accountId = periodAccount(period);
+      if (!accountId || period.startDate <= 0 || period.endDate <= 0) { kept.push(period); continue; }
+      const only = periods.filter((other) => periodAccount(other) === accountId).length === 1;
+      const lines = observations.filter((line) => line.isStatement && accounts.get(line.accountHint) === accountId
+        && (only || (line.timestamp >= period.startDate && line.timestamp < period.endDate + 86_400_000)));
+      const verdict = guard.check(accountId, documentHash, period, lines);
+      if (verdict === 'new') { kept.push(period); continue; }
+      for (const line of lines) dropped.add(line);
+      if (verdict === 'different') {
+        const name = (this.db.prepare('SELECT name FROM accounts WHERE id = ?').get(accountId) as { name: string }).name;
+        conflicts.push({ account: name, ends: new Date(period.endDate).toLocaleDateString('en-SG', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Singapore' }) });
+      }
+    }
+    if (periods.length === 0) {
+      for (const accountId of new Set([...accounts.values()].filter((id): id is string => id !== null))) {
+        const lines = observations.filter((line) => line.isStatement && accounts.get(line.accountHint) === accountId);
+        if (guard.allKnown(accountId, documentHash, lines)) for (const line of lines) dropped.add(line);
+      }
+    }
+    return {
+      observations: observations.filter((line) => !dropped.has(line)), periods: kept,
+      repeated: dropped.size > 0 || kept.length < periods.length, conflicts,
+    };
   }
 
   private createObservationId(

@@ -10,6 +10,12 @@ const singapore = join(process.cwd(), 'fixtures/singapore');
 describe('Ocbc360Adapter', () => {
   const adapter = new Ocbc360Adapter();
 
+  it('reads an account number printed without dashes', async () => {
+    const text = readFileSync(join(singapore, 'ocbc-360-statement.txt'), 'utf-8').replace('Account Number: 501-123456-001', 'Account No. 501123456001');
+    const { observations } = await adapter.parse(Buffer.from(text));
+    expect(new Set(observations.map((row) => row.accountHint))).toEqual(new Set(['501123456001']));
+  });
+
   it('parses the legacy fixture with header year and opening/closing SGD balances', async () => {
     const result = await adapter.parse(readFileSync(join(singapore, 'ocbc-360-statement.txt')));
     expect(result.observations).toHaveLength(7);

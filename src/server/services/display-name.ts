@@ -11,6 +11,7 @@ export function titleCaseName(raw: string): string {
     .split(' ')
     .map((word, index) => {
       if (/^\d/.test(word)) return word.toUpperCase();
+      if (/^(atm|cdm|nets|giro|cpf|srs|uob|dbs|ocbc|posb|hdb|iras)$/.test(word)) return word.toUpperCase();
       if (index > 0 && SMALL_WORDS.has(word)) return word;
       if (/^(pte|ltd|llp|llc)$/i.test(word)) {
         return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();

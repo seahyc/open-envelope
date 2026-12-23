@@ -12,6 +12,8 @@ import { ReviewService } from './services/review-service.js';
 import { seedUiFixtures } from './services/ui-seed.js';
 import { isRedacted, supersedeAlert } from './services/superseded-alert.js';
 import { CfoService } from './services/cfo-service.js';
+import { PlanSettingsStore } from './services/levels.js';
+import { SortingService } from './services/sorting-service.js';
 import { registerCfoRoutes } from './routes/cfo.js';
 import { loadConfig } from './lib/config.js';
 import { runBackgroundJob } from './lib/background-job.js';
@@ -594,7 +596,7 @@ app.get('/api/review-queue', (c) => {
   return c.json({ items: queue, count: queue.length });
 });
 
-registerCfoRoutes(app, cfoService);
+registerCfoRoutes(app, cfoService, new PlanSettingsStore(db), new SortingService(db, pipelineService.categoriser.schema));
 
 app.get('/api/review', (c) => {
   try {
@@ -1296,6 +1298,17 @@ app.get('/api/transactions', (c) => {
       suggestedCategory: item.suggestedCategory,
     })),
   })));
+});
+
+/** What is known about one payment: the order it paid for, and where the owner was. */
+app.get('/api/cfo/activity/:id', (c) => {
+  const id = c.req.param('id');
+  const row = db.prepare('SELECT id FROM transactions WHERE id = ? AND household_id = ?').get(id, hh());
+  if (!row) return c.json({ error: 'That payment is not here.' }, 404);
+  return c.json({
+    items: (orderMatch.itemsForTransactions([id]).get(id) ?? []).map((item) => ({ title: item.title, qty: item.qty, priceCents: item.lineCents, url: item.url })),
+    context: triangulate.snippetsFor(id).map((snippet) => snippet.snippet),
+  });
 });
 
 app.post('/api/transactions/:id/categorize', async (c) => {

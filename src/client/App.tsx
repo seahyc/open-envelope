@@ -4,9 +4,8 @@ import { pathFromRoute, routeFromPath, type Route } from './routes';
 import { HomeView } from './views/HomeView';
 import { ReviewView } from './views/ReviewView';
 import { BudgetView } from './views/BudgetView';
-import { TransactionsView } from './views/TransactionsView';
-import { AccountsView } from './views/AccountsView';
-import { ImportView } from './views/ImportView';
+import { ActivityView } from './views/ActivityView';
+import { AddFixView } from './views/AddFixView';
 import { ReconcileView } from './views/ReconcileView';
 import { PipelineView } from './views/PipelineView';
 import { ConnectionsView } from './views/ConnectionsView';
@@ -17,34 +16,22 @@ import { HouseholdView } from './views/HouseholdView';
 import { Penny } from './components/Penny';
 import { PixelIcon } from './components/PixelIcon';
 
-const TABS: Array<{ id: Route; label: string; short: string; icon: string }> = [
-  { id: 'home', label: 'Home', short: 'Home', icon: 'home' },
-  { id: 'review', label: 'Review', short: 'Review', icon: 'review' },
-  { id: 'budget', label: 'Budget', short: 'Budget', icon: 'budget' },
-  { id: 'ledger', label: 'Transactions', short: 'Ledger', icon: 'ledger' },
-  { id: 'accounts', label: 'Accounts', short: 'Accounts', icon: 'accounts' },
+const TABS: Array<{ id: Route; label: string; icon: string }> = [
+  { id: 'home', label: 'Home', icon: 'home' },
+  { id: 'activity', label: 'Activity', icon: 'ledger' },
+  { id: 'add', label: 'Add or fix', icon: 'accounts' },
 ];
-
-const EXTRA: Array<{ id: 'import' | 'reconcile' | 'pipeline' | 'connections' | 'household'; label: string }> = [
-  { id: 'import', label: 'Import' },
-  { id: 'reconcile', label: 'Reconcile' },
-  { id: 'pipeline', label: 'Pipeline' },
-  { id: 'connections', label: 'Connections' },
-  { id: 'household', label: 'Household' },
-];
-
-const WIDE = new Set<Route>(['ledger', 'accounts', 'import', 'reconcile', 'pipeline']);
-
-function tabIsActive(id: Route, route: Route): boolean {
-  if (id === route) return true;
-  return id === 'accounts' && (route === 'import' || route === 'reconcile' || route === 'pipeline' || route === 'connections' || route === 'household');
-}
+/** Pages opened from a tab. Budget and Pipeline are kept at their addresses only. */
+const PARENT: Partial<Record<Route, Route>> = { review: 'add', reconcile: 'add', connections: 'add', household: 'add' };
+const WIDE = new Set<Route>(['reconcile', 'pipeline']);
 
 export function App() {
   const [route, setRoute] = useState<Route>(() => routeFromPath(window.location.pathname));
   const [onboarded, setOnboarded] = useState<boolean | null>(null);
   const [signedOut, setSignedOut] = useState(false);
-  const [reviewCount, setReviewCount] = useState(0);
+  const [questionCount, setQuestionCount] = useState(0);
+  const [entering, setEntering] = useState(false);
+  const entered = useCallback(() => setEntering(false), []);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [offline, setOffline] = useState(!navigator.onLine);
   const [slow, setSlow] = useState(false);
@@ -55,6 +42,7 @@ export function App() {
       window.history.pushState({}, '', path);
     }
     setRoute(next);
+    window.scrollTo(0, 0);
   }, []);
 
   useEffect(() => {
@@ -112,10 +100,10 @@ export function App() {
 
   useEffect(() => {
     if (!onboarded) return;
-    api<{ count: number }>('/api/review')
-      .then((data) => setReviewCount(data.count))
+    api<{ questions: unknown[] }>('/api/cfo/questions')
+      .then((data) => setQuestionCount(data.questions.length))
       .catch(() => undefined);
-  }, [onboarded, route]);
+  }, [onboarded]);
 
   if (onboarded === null) {
     return slow ? (
@@ -137,19 +125,18 @@ export function App() {
   }
 
   function renderTab(tab: (typeof TABS)[number], extraClass = '') {
-    const active = tabIsActive(tab.id, route);
+    const active = tab.id === (PARENT[route] ?? route);
     return (
       <button
         key={tab.id}
         type="button"
         className={`${extraClass} ${active ? 'active' : ''}`.trim()}
         onClick={() => go(tab.id)}
-        aria-label={tab.label}
         aria-current={active ? 'page' : undefined}
       >
         <PixelIcon name={tab.icon} active={active} />
-        <span className="tab-label">{tab.short}</span>
-        {tab.id === 'review' && reviewCount > 0 ? <span className="badge-count">{reviewCount}</span> : null}
+        <span className="tab-label">{tab.label}</span>
+        {tab.id === 'activity' && questionCount > 0 ? <span className="badge-count">{questionCount}<span className="sr-only"> questions</span></span> : null}
       </button>
     );
   }
@@ -162,14 +149,14 @@ export function App() {
       </nav>
 
       <main className={`shell-main ${WIDE.has(route) ? 'wide' : ''}`}>
-        {route === 'home' && <HomeView onImport={() => go('import')} />}
-        {route === 'review' && <ReviewView onBudget={() => go('budget')} />}
-        {route === 'budget' && <BudgetView />}
-        {route === 'ledger' && <TransactionsView />}
-        {route === 'accounts' && (
-          <AccountsView extras={EXTRA} onOpenTool={(id) => go(id)} />
+        {PARENT[route] ? <button type="button" className="link-btn back" onClick={() => go(PARENT[route]!)}>← Add or fix</button> : null}
+        {route === 'home' && (
+          <HomeView onEnterBalances={() => { setEntering(true); go('add'); }} onAdd={() => go('add')} onActivity={() => go('activity')} />
         )}
-        {route === 'import' && <ImportView />}
+        {route === 'activity' && <ActivityView onCount={setQuestionCount} />}
+        {route === 'add' && <AddFixView entering={entering} onEntered={entered} go={go} />}
+        {route === 'review' && <ReviewView onBudget={() => go('activity')} />}
+        {route === 'budget' && <BudgetView />}
         {route === 'reconcile' && <ReconcileView />}
         {route === 'pipeline' && <PipelineView />}
         {route === 'connections' && <ConnectionsView />}
