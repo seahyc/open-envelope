@@ -1,10 +1,9 @@
 export type Route =
   | 'home'
+  | 'activity'
+  | 'add'
   | 'review'
   | 'budget'
-  | 'ledger'
-  | 'accounts'
-  | 'import'
   | 'reconcile'
   | 'pipeline'
   | 'connections'
@@ -17,13 +16,14 @@ export function routeFromPath(pathname: string): Route {
       return 'review';
     case '/budget':
       return 'budget';
+    case '/activity':
     case '/ledger':
     case '/transactions':
-      return 'ledger';
+      return 'activity';
+    case '/add':
     case '/accounts':
-      return 'accounts';
     case '/import':
-      return 'import';
+      return 'add';
     case '/reconcile':
       return 'reconcile';
     case '/pipeline':
@@ -42,7 +42,6 @@ export function routeFromPath(pathname: string): Route {
 
 export function pathFromRoute(route: Route): string {
   if (route === 'home') return '/';
-  if (route === 'ledger') return '/ledger';
   if (route === 'connections') return '/settings/connections';
   if (route === 'household') return '/household';
   return `/${route}`;

@@ -22,10 +22,8 @@ test.describe('Charlie visual', () => {
 
     await page.goto('/');
     await expect(page.getByTestId('home-shell')).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByTestId('home-networth')).toBeVisible();
-    await expect(page.getByTestId('home-next')).toContainText('Know the truth');
-    await expect(page.getByTestId('home-facts')).toBeVisible();
-    await expect(page.getByTestId('place-uiseed-visa')).toContainText('enter');
+    await expect(page.getByTestId('home-levels')).toContainText('Security');
+    await expect(page.getByTestId('home-next')).toBeVisible();
     await page.setViewportSize({ width: 1280, height: 900 });
     await shot(page, 'home', 1280, 900, true);
     await shot(page, 'home', 375, 1400, true);
@@ -118,7 +116,8 @@ test.describe('Charlie visual', () => {
     await shot(page, 'review_empty', 375);
 
     await page.goto('/accounts');
-    await expect(page.getByTestId('accounts-shell')).toBeVisible();
+    await expect(page.getByTestId('add-shell')).toBeVisible();
+    await expect(page.getByTestId('place-uiseed-visa')).toContainText('Enter');
     await shot(page, 'accounts', 1280);
     await shot(page, 'accounts', 375);
 

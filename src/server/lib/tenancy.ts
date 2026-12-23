@@ -70,6 +70,8 @@ export const TENANT_TABLES = [
   'fitness_plan_sessions',
   'wealth_places',
   'wealth_balances',
+  'plan_settings',
+  'sort_later',
 ] as const;
 
 export type TenantTable = (typeof TENANT_TABLES)[number];

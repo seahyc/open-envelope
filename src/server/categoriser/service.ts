@@ -7,6 +7,7 @@ import { logger } from '../lib/logger.js';
 import { matchesAlwaysReview, parseAlwaysReviewPatterns } from './always-review.js';
 import { readCsv } from './csv.js';
 import { redactErrorCode } from './errors.js';
+import { EvidenceSorter } from './evidence.js';
 import { ExemplarStore } from './exemplars.js';
 import { deriveTransactionKind } from './kind.js';
 import { MerchantMemory } from './memory.js';
@@ -50,6 +51,7 @@ export class CategoriserService {
   readonly schema: CategorySchema;
   readonly memory: MerchantMemory;
   readonly exemplars: ExemplarStore;
+  readonly evidence: EvidenceSorter;
   readonly provider: CategoriserProvider;
   readonly autoThreshold: number;
   readonly tokenBudget: number;
@@ -59,6 +61,7 @@ export class CategoriserService {
     this.schema = options.schema ?? loadCategorySchema();
     this.memory = new MerchantMemory(db);
     this.exemplars = new ExemplarStore(db);
+    this.evidence = new EvidenceSorter(db, this.schema);
     this.provider = options.provider ?? createCategoriserProvider('none');
     this.autoThreshold = options.autoThreshold ?? Number(process.env.CATEGORISER_AUTO_THRESHOLD || DEFAULT_CATEGORISER_AUTO_THRESHOLD);
     this.tokenBudget = options.tokenBudget ?? Number(process.env.CATEGORISER_TOKEN_BUDGET || DEFAULT_TOKEN_BUDGET);
@@ -248,6 +251,18 @@ export class CategoriserService {
         inputTokens: 0,
         outputTokens: 0,
         callsMade: 0,
+      };
+    }
+
+    // The bank's own words, before any clean-up: that is where the payee and the note on a transfer are.
+    const facts = { merchant: tx.merchant_text, accountId: tx.account_id, amountCents: tx.amount_cents, memo: tx.notes };
+    const evidence = matchesAlwaysReview(facts, this.alwaysReview) ? null : this.evidence.find(tx.merchant_text, tx.amount_cents);
+    if (evidence) {
+      this.db.prepare('UPDATE transactions SET category = ?, updated_at = ? WHERE id = ?').run(evidence.categoryId, Date.now(), transactionId);
+      return {
+        ...emptyOutcome(evidence.why),
+        categoryId: evidence.categoryId, confidence: 1, probabilities: { [evidence.categoryId]: 1 },
+        applied: true, source: 'memory', kind: deriveTransactionKind(facts),
       };
     }
 

@@ -63,7 +63,7 @@ export class Ocbc360Adapter implements Adapter {
 
     const accountMatch =
       text.match(/Account Number[:\s]+(\d{3}-\d+-\d+)/i) ||
-      text.match(/Account No\.?\s*[:\s]+(\d{3}-\d+-\d+)/i);
+      text.match(/Account No\.?\s*[:\s]+(\d{3}-\d+-\d+|\d{10,12})\b/i);
     const accountHint = accountMatch ? stripAccountPunctuation(accountMatch[1]!) : 'unknown';
 
     const period = extractStatementPeriod(text) ?? extractHeadingRange(text);

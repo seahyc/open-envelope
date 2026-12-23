@@ -131,7 +131,7 @@ test.describe('General onboarding', () => {
       await resetOnboarding(request);
       await page.setViewportSize({ width, height: width === 375 ? 812 : 900 });
       await walkHappyPath(page);
-      await page.getByRole('button', { name: 'Accounts' }).click();
+      await page.getByRole('button', { name: 'Add or fix' }).click();
       await page.getByRole('button', { name: 'Household' }).click();
       await expect(page.getByTestId('household-shell')).toBeVisible({ timeout: 10_000 });
       await expect(page.getByTestId('household-llm')).toContainText(/memory|rules|categoriser/i);

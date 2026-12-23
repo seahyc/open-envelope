@@ -51,3 +51,8 @@ export async function extractPdfText(content: Buffer): Promise<string> {
     }
   }
 }
+
+/** A PDF that asks for a password before it can be read. Some banks mark files encrypted that open without one. */
+export async function isLockedPdf(content: Buffer): Promise<boolean> {
+  return isPdfBuffer(content) && content.includes('/Encrypt') && (await extractPdfText(content)).trim() === '';
+}

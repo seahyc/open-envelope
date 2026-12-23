@@ -7,6 +7,7 @@
  *   repair-ledger                  what would change, by cause (works on a copy, writes nothing)
  *   repair-ledger --apply          correct the rows; prints the run id
  *   repair-ledger --undo <run id>  put the rows of a run back
+ *   repair-ledger --sort           sort what known businesses and earlier answers settle (add --apply to write)
  *   repair-ledger --refetch-mail N have the mail poller read the last N days again, for masked copies
  *
  * Prints counts and causes only, never amounts, names or account numbers.
@@ -18,16 +19,18 @@ import Database from 'better-sqlite3';
 import { extractBankAlert, extractionToObservation, hintForDomain, senderDomain } from '../server/adapters/singapore/bank-alert-extract.js';
 import { defaultRegistry } from '../server/adapters/registry.js';
 import { meaningfulTokens, normalizeMerchantKey } from '../server/categoriser/normalize.js';
+import { loadCategorySchema } from '../server/categoriser/schema.js';
 import { runMigrations } from '../server/db/migrations.js';
 import { loadAccountMappings } from '../server/lib/account-mappings.js';
 import { loadConfig } from '../server/lib/config.js';
-import { hh, runWithHouseholdAsync } from '../server/lib/tenancy.js';
+import { hh, runWithHousehold, runWithHouseholdAsync } from '../server/lib/tenancy.js';
 import { resolveEmailAlert } from '../server/services/email-alert-ingest.js';
 import { LedgerLog, undoLedgerRun, type LoggedTable } from '../server/services/ledger-log.js';
 import { isTransitHold, PipelineService } from '../server/services/pipeline-service.js';
 import { ReconciliationService } from '../server/services/reconciliation-service.js';
 import { senderKey } from '../server/services/sender-parsers/mail-text.js';
 import { SettlementService } from '../server/services/settlement-service.js';
+import { SortingService } from '../server/services/sorting-service.js';
 import { guardCategoryDirection } from '../server/services/ssic-guess.js';
 import { isRedacted } from '../server/services/superseded-alert.js';
 import { LocalDocumentStore } from '../server/storage/document-store.js';
@@ -63,11 +66,31 @@ if (flag('--undo')) {
   db.prepare('UPDATE mail_poll_state SET last_success_at = MIN(last_success_at, ?)').run(since);
   console.log(JSON.stringify({ willReadAgain: cleared }));
   db.close();
+} else if (flag('--sort')) {
+  const runId = `sort-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}`;
+  const sort = (db: Database.Database) => Object.fromEntries((db.prepare('SELECT DISTINCT household_id AS id FROM accounts').all() as Array<{ id: string }>).map(({ id }) => [id, runWithHousehold(id, () => {
+    const sorting = new SortingService(db, loadCategorySchema());
+    const settled = sorting.settle(new LedgerLog(db, runId));
+    const { questions, rest, covers, unsortedPayments } = sorting.questions();
+    return { settled, unsortedPayments, questions: questions.length, covers, rest: { payees: rest.payees, payments: rest.payments } };
+  })]));
+  if (apply) {
+    const db = open(path);
+    console.log(JSON.stringify({ runId, households: sort(db) }, null, 2));
+    db.close();
+  } else {
+    console.log(JSON.stringify({ dryRun: true, households: await onCopy(sort) }, null, 2));
+  }
 } else if (apply) {
   const db = open(path);
   console.log(JSON.stringify(await repair(db), null, 2));
   db.close();
 } else {
+  console.log(JSON.stringify({ dryRun: true, ...(await onCopy(repair)) }, null, 2));
+}
+
+/** Runs against a copy of the database, which is then thrown away. */
+async function onCopy<T>(work: (db: Database.Database) => T | Promise<T>): Promise<T> {
   const folder = mkdtempSync(join(tmpdir(), 'repair-'));
   try {
     const source = new Database(path, { readonly: true });
@@ -75,8 +98,11 @@ if (flag('--undo')) {
     await source.backup(copy).catch(() => copyFileSync(path, copy));
     source.close();
     const db = open(copy);
-    console.log(JSON.stringify({ dryRun: true, ...(await repair(db)) }, null, 2));
-    db.close();
+    try {
+      return await work(db);
+    } finally {
+      db.close();
+    }
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

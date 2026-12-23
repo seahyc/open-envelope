@@ -20,10 +20,8 @@ test.describe('Onboarding Flow', () => {
     await page.getByTestId('onboard-next').click();
     await page.getByTestId('onboard-finish').click();
 
-    await expect(page.getByRole('button', { name: 'Accounts' })).toBeVisible({ timeout: 5000 });
-
-    await page.getByRole('button', { name: 'Accounts' }).click();
-    await page.getByRole('button', { name: 'Import' }).click();
+    await page.getByRole('button', { name: 'Add or fix' }).click();
+    await expect(page.getByTestId('add-shell')).toBeVisible({ timeout: 5000 });
 
     const csvContent = `Date,Description,Amount,Balance
 2024-01-15,Grocery Store,-45.67,4954.33
@@ -39,9 +37,9 @@ test.describe('Onboarding Flow', () => {
       await page.waitForTimeout(1000);
     }
 
-    await page.getByRole('button', { name: 'Transactions' }).click();
+    await page.getByRole('button', { name: /^Activity/ }).click();
     await expect(page.locator('body')).toContainText(/Grocery Store|Salary|transaction/i);
-    await page.getByRole('button', { name: 'Budget' }).click();
+    await page.goto('/budget');
     await expect(page.locator('body')).toContainText(/envelope|ready|assign/i);
   });
 });

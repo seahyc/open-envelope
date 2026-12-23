@@ -138,4 +138,42 @@ describe('Singapore fixture import end-to-end', () => {
     ).get() as { count: number };
     expect(unbalanced.count).toBe(0);
   });
+
+  describe('the same statement in a different file', () => {
+    const read = (name: string) => readFileSync(join(process.cwd(), 'fixtures/singapore', name));
+    const counts = () => ['transactions', 'observations', 'statement_periods'].map((table) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n);
+
+    it.each(['ocbc-360-statement.txt', 'ocbc-card-statement.txt'])('counts %s once', async (name) => {
+      const first = await importService.import(name, read(name));
+      expect(first.outcome).toBe('added');
+      const before = counts();
+      const again = await importService.import(`copy-of-${name}`, Buffer.concat([read(name), Buffer.from('\n\n')]));
+      expect(again).toMatchObject({ outcome: 'already-had', alreadyHad: true });
+      expect(counts()).toEqual(before);
+    });
+
+    it('asks when the dates match but the lines do not', async () => {
+      const name = 'ocbc-360-statement.txt';
+      await importService.import(name, read(name));
+      const before = counts();
+      const changed = read(name).toString().replace('250.00        0.00         9,484.50', '260.00        0.00         9,474.50');
+      const result = await importService.import('changed.txt', Buffer.from(changed));
+      expect(result.outcome).toBe('conflict');
+      expect(counts()[0]).toBe(before[0]);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM review_queue WHERE reason = 'statement_conflict'").get()).toEqual({ n: 1 });
+    });
+
+    it('takes the next month as new', async () => {
+      const name = 'ocbc-360-statement.txt';
+      await importService.import(name, read(name));
+      const next = read(name).toString().replace(/JAN 24/g, 'FEB 24').replace('31 FEB', '29 FEB').replace('5,234.50', '5,234.50');
+      expect((await importService.import('next.txt', Buffer.from(next))).outcome).toBe('added');
+    });
+
+    it('says so when a file cannot be read, and adds nothing', async () => {
+      const before = counts();
+      expect((await importService.import('notes.txt', Buffer.from('hello'))).outcome).toBe('unreadable');
+      expect(counts()).toEqual(before);
+    });
+  });
 });

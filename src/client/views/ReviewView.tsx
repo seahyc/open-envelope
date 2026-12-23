@@ -428,7 +428,7 @@ export function ReviewView({ onBudget }: { onBudget: () => void }) {
         <p className="penny-caption">Nothing to check. Penny approves.</p>
         <RainbowDigits text="0 to check" />
         <BracketBar ratio={1} tone="rainbow" />
-        <button type="button" className="btn" onClick={onBudget}>go budget</button>
+        <button type="button" className="btn" onClick={onBudget}>See activity</button>
       </div>
     );
   }
