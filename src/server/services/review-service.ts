@@ -174,7 +174,7 @@ export class ReviewService {
         CASE WHEN rq.id LIKE 'cat-%' THEN substr(rq.id, 5) END
       )
       LEFT JOIN accounts a ON a.id = t.account_id
-      WHERE rq.household_id = ? AND rq.resolved = 0
+      WHERE rq.household_id = ? AND rq.resolved = 0 AND rq.reason != 'unparsed_receipt'
       ORDER BY rq.created_at DESC
     `).all(hh()) as Array<{
       id: string;
@@ -229,7 +229,8 @@ export class ReviewService {
           amountCents: row.amount_cents ?? 0,
           merchantText,
         });
-        if (ssic) {
+        // The general guesses use the starter category list; a household with its own list may not have them.
+        if (ssic && findCategory(this.categoriser.schema, ssic.categoryId)) {
           guess.categoryId = ssic.categoryId;
           guess.label = categoryLabel(this.categoriser.schema, ssic.categoryId);
           guess.confidence = ssic.confidence;

@@ -16,6 +16,7 @@
     "reconcile": "node dist/scripts/reconcile.js",
     "detect-transfers": "node dist/scripts/detect-transfers.js",
     "sender-parsers": "node dist/scripts/sender-parsers.js",
+    "repair-ledger": "node dist/scripts/repair-ledger.js",
     "eval:categoriser": "tsx scripts/eval-categoriser.ts",
     "distill:rules": "tsx scripts/distill-category-rules.ts",
     "smoke:compose": "bash scripts/docker-compose-smoke.sh",

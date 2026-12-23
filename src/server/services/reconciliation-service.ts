@@ -5,6 +5,8 @@ import { assertNotLLMSourced } from '../lib/llm-guards.js';
 import { resolveAccountId, type AccountMappingLike, type AccountRow } from '../lib/account-resolve.js';
 import { endOfSgDay } from '../lib/sg-time.js';
 
+const DAY_MS = 86_400_000;
+
 export type PeriodTxSource = 'document' | 'orphan';
 
 export interface PeriodTransaction {
@@ -103,6 +105,8 @@ export class ReconciliationService {
     for (const period of periods) {
       const result = this.reconcilePeriodRow(period, source, { markTransactions: false });
       if (!result.success) flagged += 1;
+      const next = this.neighbour(period, 'next');
+      if (next && next.document_hash !== documentHash) this.reconcilePeriodRow(next, source, { markTransactions: false });
     }
     return flagged;
   }
@@ -240,8 +244,9 @@ export class ReconciliationService {
     const documentTransactionCount = txs.filter((tx) => tx.source === 'document').length;
     const statementLineCount = this.statementLineCount(period);
     const compareLineCounts = statementLineCount > 0;
+    const chainGapCents = this.chainGap(period, txSum, txs.length);
     const unbalanced =
-      discrepancyCents !== 0 || (compareLineCounts && statementLineCount !== documentTransactionCount);
+      discrepancyCents !== 0 || chainGapCents !== 0 || (compareLineCounts && statementLineCount !== documentTransactionCount);
     const status: 'balanced' | 'unbalanced' = unbalanced ? 'unbalanced' : 'balanced';
 
     assertNotLLMSourced({ source }, 'statement_periods reconciled_at UPDATE');
@@ -267,6 +272,7 @@ export class ReconciliationService {
     this.syncUnbalancedReview(period, unbalanced, {
       periodId: period.id,
       discrepancyCents,
+      chainGapCents,
       statementLineCount,
       transactionCount: txs.length,
       documentTransactionCount,
@@ -280,6 +286,33 @@ export class ReconciliationService {
       transactionCount: txs.length,
       documentTransactionCount,
     };
+  }
+
+  private neighbour(period: PeriodRow, side: 'previous' | 'next'): PeriodRow | undefined {
+    const [compare, order] = side === 'previous' ? ['<', 'DESC'] : ['>', 'ASC'];
+    return this.db.prepare(`
+      SELECT id, account_id, start_date, end_date, opening_balance_cents, closing_balance_cents, document_hash
+      FROM statement_periods WHERE account_id = ? AND end_date ${compare} ? AND start_date > 0 ORDER BY end_date ${order} LIMIT 1
+    `).get(period.account_id, period.end_date) as PeriodRow | undefined;
+  }
+
+  /**
+   * A statement that adds up on its own can still disagree with the one before it. When the two are
+   * back to back, this one must open where that one closed, or its lines must lead there from it.
+   * A quiet month's statement prints only a balance, and lists its few cents of interest later.
+   */
+  private chainGap(period: PeriodRow, txSum: number, lines: number): number {
+    const previous = this.neighbour(period, 'previous');
+    if (!previous || period.start_date > endOfSgDay(previous.end_date) + DAY_MS) return 0;
+    const opens = period.opening_balance_cents - previous.closing_balance_cents;
+    const closes = previous.closing_balance_cents + txSum - period.closing_balance_cents;
+    if (opens === 0 || closes === 0) return 0;
+    if (Math.abs(opens) < 100 && (lines === 0 || !this.hasLines(previous))) return 0;
+    return opens;
+  }
+
+  private hasLines(period: PeriodRow): boolean {
+    return this.transactionsForPeriodRow(period).length > 0;
   }
 
   private statementLineCount(period: PeriodRow): number {
@@ -325,6 +358,7 @@ export class ReconciliationService {
     detail: {
       periodId: string;
       discrepancyCents: number;
+      chainGapCents: number;
       statementLineCount: number;
       transactionCount: number;
       documentTransactionCount: number;

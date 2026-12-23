@@ -1105,9 +1105,28 @@ export const migrations: Migration[] = [
     `,
   },
   {
+    // Every automatic correction to derived rows, with the row before and after, so a run can be undone.
+    version: 27,
+    name: 'ledger_repairs',
+    up: `
+      CREATE TABLE IF NOT EXISTS ledger_repairs (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL,
+        tbl TEXT NOT NULL,
+        row_key TEXT NOT NULL,
+        before_json TEXT,
+        after_json TEXT,
+        cause TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        undone_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_ledger_repairs_run ON ledger_repairs(run_id, seq);
+    `,
+  },
+  {
     // One person can hold several phone credentials, each revoked on its own. The row stays,
     // because stored points refer to the device that sent them.
-    version: 27,
+    version: 28,
     name: 'device_revocation',
     up: `
       ALTER TABLE location_devices ADD COLUMN label TEXT;

@@ -96,16 +96,6 @@ export function extractStatementPeriod(text: string): { start: Date; end: Date }
     if (start && end) return { start, end };
   }
 
-  const singleStatementDate = text.match(
-    /Statement Date[:\s]+(\d{1,2}\s+[A-Z]{3}\s+\d{2,4})/i
-  );
-  if (singleStatementDate) {
-    const end = parseFullDate(singleStatementDate[1]!);
-    if (end) {
-      return { start: sgDate(sgYear(end), sgMonth(end), 1), end };
-    }
-  }
-
   const fromRange = text.match(
     /STATEMENT OF ACCOUNT FROM:\s+(\d{1,2}\s+[A-Z]{3}\s+\d{2,4})\s+to\s+(\d{1,2}\s+[A-Z]{3}\s+\d{2,4})/i
   );
@@ -125,6 +115,15 @@ export function extractStatementPeriod(text: string): { start: Date; end: Date }
   }
 
   return null;
+}
+
+/** OCBC deposit accounts print the month as a heading: "360 ACCOUNT  1 MAR 2026 TO 31 MAR 2026". */
+export function extractHeadingRange(text: string): { start: Date; end: Date } | null {
+  const match = text.match(/\bACCOUNT\b[^\n]*?\b(\d{1,2}\s+[A-Z]{3}\s+\d{4})\s+TO\s+(\d{1,2}\s+[A-Z]{3}\s+\d{4})/i)
+    ?? text.match(/^\s*[A-Z][A-Z0-9 ]{2,40}\s+(\d{1,2}\s+[A-Z]{3}\s+\d{4})\s+TO\s+(\d{1,2}\s+[A-Z]{3}\s+\d{4})/im);
+  const start = match ? parseFullDate(match[1]!) : null;
+  const end = match ? parseFullDate(match[2]!) : null;
+  return start && end && start.getTime() <= end.getTime() ? { start, end } : null;
 }
 
 /** DBS/POSB consolidated statements print only "as at 31 Jul 2026"; they cover that calendar month. */

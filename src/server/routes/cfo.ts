@@ -18,11 +18,6 @@ const balanceSchema = z.object({
 export function registerCfoRoutes<E extends Env>(app: Hono<E>, cfo: CfoService): void {
   app.get('/api/cfo', (c) => c.json(cfo.snapshot()));
 
-  app.get('/api/cfo/balance-suggestions', async (c) => {
-    c.header('Cache-Control', 'no-store');
-    return c.json({ suggestions: await cfo.balanceSuggestions() });
-  });
-
   app.post('/api/cfo/places', async (c) => {
     const parsed = placeSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Give the place a name and a type.' }, 400);

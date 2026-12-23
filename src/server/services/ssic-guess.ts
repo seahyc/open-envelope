@@ -209,12 +209,39 @@ export function compatibleKind(amountCents: number, kind: CategoryKind): boolean
   return true;
 }
 
+const OWN_MONEY = /\bown account\b|CR(?:EDIT)? CARD RECEIVABLE|CARD CENTRE|\bAUTOPAY\b|PAYMENT BY GIRO|PAYMENT RECEIVED|(?:CREDIT )?CARD PAYMENT|CASH (?:DEPOSIT|WITHDRAWAL)|\bATM\b|UOB ?KAY ?HIAN|UOBKHL|COUPON PAYMENT|\bTOP[- ]?UP\b|WALLET/i;
+const PERSON_RAIL = /PAYNOW-MOBILE|PAYLAH/i;
+const RAIL = /PAYNOW|FAST PAYMENT|FUNDS? TRANSFER|PAYMENT\/TRANSFER/i;
+
+/**
+ * 'transfer' means the owner's own money moving between their own places. Paying someone else by
+ * bank transfer is spending, and only the payee can tell the two apart.
+ */
+export function isOwnMoneyMove(merchantText: string): boolean {
+  return OWN_MONEY.test(merchantText);
+}
+
+function payeeGuard(categoryId: string, merchantText: string): string | null {
+  if (/^(?:transfer(?:$|\.)|xfer\.own)/.test(categoryId) && RAIL.test(merchantText) && !isOwnMoneyMove(merchantText)) {
+    return 'payee guard: paid to or by someone else, not a transfer between own accounts';
+  }
+  if (/income-tax/.test(categoryId) && PERSON_RAIL.test(merchantText)) {
+    return 'payee guard: a payment to a person is not income tax';
+  }
+  return null;
+}
+
 export function guardCategoryDirection(
   schema: CategorySchema,
   categoryId: string | null,
-  amountCents: number
+  amountCents: number,
+  merchantText?: string
 ): DirectionGuardResult {
   if (!categoryId) return { categoryId: null, blocked: false, reason: null };
+  if (merchantText !== undefined) {
+    const reason = payeeGuard(categoryId, merchantText);
+    if (reason) return { categoryId: null, blocked: true, reason };
+  }
   const found = findCategory(schema, categoryId);
   if (!found) return { categoryId, blocked: false, reason: null };
   if (amountCents < 0 && found.kind === 'income') {
