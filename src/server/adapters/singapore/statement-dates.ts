@@ -1,3 +1,4 @@
+import { sgDate, sgDay, sgMonth, sgYear } from '../../lib/sg-time.js';
 export const MONTHS: Record<string, number> = {
   JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5,
   JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11,
@@ -17,7 +18,7 @@ export function parseFlexibleDate(raw: string): Date | null {
     if (!dmyName[3]) return null;
     let year = parseInt(dmyName[3]!, 10);
     if (year < 100) year += 2000;
-    return new Date(year, month, day);
+    return sgDate(year, month, day);
   }
 
   const numeric = text.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})/);
@@ -27,7 +28,7 @@ export function parseFlexibleDate(raw: string): Date | null {
     let year = parseInt(numeric[3]!, 10);
     if (year < 100) year += 2000;
     if (month < 0 || month > 11) return null;
-    return new Date(year, month, day);
+    return sgDate(year, month, day);
   }
 
   const compact = text.match(/^(\d{2})([A-Z]{3})(?:(\d{2,4}))?$/i);
@@ -36,7 +37,7 @@ export function parseFlexibleDate(raw: string): Date | null {
     if (month === undefined || !compact[3]) return null;
     let year = parseInt(compact[3]!, 10);
     if (year < 100) year += 2000;
-    return new Date(year, month, parseInt(compact[1]!, 10));
+    return sgDate(year, month, parseInt(compact[1]!, 10));
   }
 
   return parseFullDate(text);
@@ -58,7 +59,7 @@ export function parseFullDate(dateStr: string): Date | null {
     year = 2000 + year;
   }
 
-  return new Date(year, month, day);
+  return sgDate(year, month, day);
 }
 
 export function extractHeaderYear(text: string): number | undefined {
@@ -101,7 +102,7 @@ export function extractStatementPeriod(text: string): { start: Date; end: Date }
   if (singleStatementDate) {
     const end = parseFullDate(singleStatementDate[1]!);
     if (end) {
-      return { start: new Date(end.getFullYear(), end.getMonth(), 1), end };
+      return { start: sgDate(sgYear(end), sgMonth(end), 1), end };
     }
   }
 
@@ -130,7 +131,7 @@ export function extractStatementPeriod(text: string): { start: Date; end: Date }
 export function extractAsAtMonth(text: string): { start: Date; end: Date } | null {
   const match = text.match(/(?:Account Summary|Transaction Details)\s+as at\s+(\d{1,2}\s+[A-Z]{3}\s+\d{4})/i);
   const end = match ? parseFullDate(match[1]!) : null;
-  return end ? { start: new Date(end.getFullYear(), end.getMonth(), 1), end } : null;
+  return end ? { start: sgDate(sgYear(end), sgMonth(end), 1), end } : null;
 }
 
 /** DBS card statements put the date under a "STATEMENT DATE  CREDIT LIMIT  ..." heading row. */
@@ -174,15 +175,15 @@ export function extractStatementDate(text: string): Date | null {
 
 export function cardCycleFromStatementDate(statementDate: Date): { start: Date; end: Date } {
   const end = statementDate;
-  const start = new Date(end.getFullYear(), end.getMonth() - 1, end.getDate() + 1);
+  const start = sgDate(sgYear(end), sgMonth(end) - 1, sgDay(end) + 1);
   return { start, end };
 }
 
 export function yearForMonthAgainstAnchor(month: number, anchor: Date): number {
-  if (month > anchor.getMonth()) {
-    return anchor.getFullYear() - 1;
+  if (month > sgMonth(anchor)) {
+    return sgYear(anchor) - 1;
   }
-  return anchor.getFullYear();
+  return sgYear(anchor);
 }
 
 export function compactDayMonthToTimestamp(
@@ -195,25 +196,25 @@ export function compactDayMonthToTimestamp(
 ): number {
   const month = monthIndex(monthToken);
   if (month === undefined || Number.isNaN(day)) {
-    return headerYear !== undefined ? new Date(headerYear, 0, 1).getTime() : 0;
+    return headerYear !== undefined ? sgDate(headerYear, 0, 1).getTime() : 0;
   }
   if (periodStart && periodEnd) {
-    return new Date(yearFromPeriod(month, periodStart, periodEnd), month, day).getTime();
+    return sgDate(yearFromPeriod(month, periodStart, periodEnd), month, day).getTime();
   }
   if (anchor) {
-    return new Date(yearForMonthAgainstAnchor(month, anchor), month, day).getTime();
+    return sgDate(yearForMonthAgainstAnchor(month, anchor), month, day).getTime();
   }
   if (headerYear !== undefined) {
-    return new Date(headerYear, month, day).getTime();
+    return sgDate(headerYear, month, day).getTime();
   }
-  return new Date(1970, month, day).getTime();
+  return sgDate(1970, month, day).getTime();
 }
 
 export function yearFromPeriod(month: number, periodStart: Date, periodEnd: Date): number {
-  if (periodStart.getFullYear() === periodEnd.getFullYear()) {
-    return periodStart.getFullYear();
+  if (sgYear(periodStart) === sgYear(periodEnd)) {
+    return sgYear(periodStart);
   }
-  return month >= periodStart.getMonth() ? periodStart.getFullYear() : periodEnd.getFullYear();
+  return month >= sgMonth(periodStart) ? sgYear(periodStart) : sgYear(periodEnd);
 }
 
 export function lineDateToTimestamp(
@@ -224,28 +225,28 @@ export function lineDateToTimestamp(
 ): number {
   const parts = dateStr.trim().split(/\s+/);
   if (parts.length < 2) {
-    return headerYear !== undefined ? new Date(headerYear, 0, 1).getTime() : 0;
+    return headerYear !== undefined ? sgDate(headerYear, 0, 1).getTime() : 0;
   }
 
   const day = parseInt(parts[0]!, 10);
   const month = MONTHS[parts[1]!.toUpperCase()];
   if (month === undefined || Number.isNaN(day)) {
-    return headerYear !== undefined ? new Date(headerYear, 0, 1).getTime() : 0;
+    return headerYear !== undefined ? sgDate(headerYear, 0, 1).getTime() : 0;
   }
 
   if (parts.length >= 3 && /^\d{2,4}$/.test(parts[2]!)) {
     let year = parseInt(parts[2]!, 10);
     if (year < 100) year = 2000 + year;
-    return new Date(year, month, day).getTime();
+    return sgDate(year, month, day).getTime();
   }
 
   if (periodStart && periodEnd) {
-    return new Date(yearFromPeriod(month, periodStart, periodEnd), month, day).getTime();
+    return sgDate(yearFromPeriod(month, periodStart, periodEnd), month, day).getTime();
   }
 
   if (headerYear !== undefined) {
-    return new Date(headerYear, month, day).getTime();
+    return sgDate(headerYear, month, day).getTime();
   }
 
-  return new Date(1970, month, day).getTime();
+  return sgDate(1970, month, day).getTime();
 }

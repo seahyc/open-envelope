@@ -12,6 +12,7 @@ import {
   lastMoneyAfterLabel,
   stripAccountPunctuation,
 } from './statement-layout.js';
+import { sgDate } from '../../lib/sg-time.js';
 
 const NUMERIC_DATE = /^\s*(\d{2}\/\d{2}\/\d{4})\s+(.*)$/;
 const NAMED_DATE = /^\s*(\d{2}\s+[A-Z]{3})\s+(.*)$/i;
@@ -209,6 +210,6 @@ export class DbsAccountAdapter implements Adapter {
   private parseNumericDate(dateStr: string): number {
     const parts = dateStr.split('/');
     if (parts.length !== 3) return 0;
-    return new Date(parseInt(parts[2]!, 10), parseInt(parts[1]!, 10) - 1, parseInt(parts[0]!, 10)).getTime();
+    return sgDate(parseInt(parts[2]!, 10), parseInt(parts[1]!, 10) - 1, parseInt(parts[0]!, 10)).getTime();
   }
 }

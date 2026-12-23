@@ -3,6 +3,7 @@ import type { LLMProvider } from '../lib/llm-provider.js';
 import type { ParsedObservation } from '../adapters/adapter.js';
 import { logger } from '../lib/logger.js';
 import crypto from 'crypto';
+import { parseSgDate } from '../lib/sg-time.js';
 
 export interface ValidationResult {
   valid: boolean;
@@ -46,7 +47,7 @@ export class LLMFallbackParser {
         accountHint: accountHint || 'unknown',
         amountCents: this.enforceIntegerCents(obs.amount),
         currency: 'SGD',
-        timestamp: new Date(obs.date).getTime(),
+        timestamp: parseSgDate(obs.date),
         merchantText: obs.merchant,
         reference: obs.reference,
         kind: obs.amount < 0 ? 'purchase' : 'deposit',
@@ -185,7 +186,7 @@ export class LLMFallbackParser {
         continue;
       }
 
-      const date = new Date(obs.date);
+      const date = new Date(parseSgDate(obs.date));
       if (isNaN(date.getTime())) {
         errors.push(`Invalid date: ${obs.date}`);
       }

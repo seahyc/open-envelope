@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { runMigrations } from '../../src/server/db/migrations.js';
 import { addMonths, CfoService, flowKind, yearsToTarget } from '../../src/server/services/cfo-service.js';
 import { extractAsAtMonth, extractStatementDateUnderHeading } from '../../src/server/adapters/singapore/statement-dates.js';
+import { sgDate } from '../../src/server/lib/sg-time.js';
 
 const at = (day: string) => Date.parse(`${day}T12:00:00+08:00`);
 const midnight = (day: string) => Date.parse(`${day}T00:00:00+08:00`);
@@ -211,8 +212,8 @@ describe('small rules', () => {
   });
   it('dates DBS statements that have no transactions', () => {
     const month = extractAsAtMonth('Account Summary as at 31 Jul 2026\nTransaction Details as at 31 Jul 2026');
-    expect(month).toEqual({ start: new Date(2026, 6, 1), end: new Date(2026, 6, 31) });
-    expect(extractStatementDateUnderHeading('  STATEMENT DATE      CREDIT LIMIT     MINIMUM PAYMENT\n   23 Aug 2026     $1,000.00    N.A.\n')).toEqual(new Date(2026, 7, 23));
+    expect(month).toEqual({ start: sgDate(2026, 6, 1), end: sgDate(2026, 6, 31) });
+    expect(extractStatementDateUnderHeading('  STATEMENT DATE      CREDIT LIMIT     MINIMUM PAYMENT\n   23 Aug 2026     $1,000.00    N.A.\n')).toEqual(sgDate(2026, 7, 23));
     expect(extractAsAtMonth('nothing here')).toBeNull();
   });
 });

@@ -3,6 +3,7 @@ import type { StatementPeriod } from '../../shared/types.js';
 import crypto from 'crypto';
 import { assertNotLLMSourced } from '../lib/llm-guards.js';
 import { resolveAccountId, type AccountMappingLike, type AccountRow } from '../lib/account-resolve.js';
+import { endOfSgDay } from '../lib/sg-time.js';
 
 export type PeriodTxSource = 'document' | 'orphan';
 
@@ -27,12 +28,6 @@ export interface ReconcileAllResult {
   unbalanced: number;
   reviewsUpserted: number;
   reviewsResolved: number;
-}
-
-export function endOfDay(timestamp: number): number {
-  const date = new Date(timestamp);
-  date.setHours(23, 59, 59, 999);
-  return date.getTime();
 }
 
 type PeriodRow = {
@@ -220,7 +215,7 @@ export class ReconciliationService {
           JOIN observations o ON o.id = je.value
           JOIN statement_periods sp ON sp.document_hash = o.document_hash
         )
-    `).all(period.account_id, period.start_date, endOfDay(period.end_date)) as Array<{
+    `).all(period.account_id, period.start_date, endOfSgDay(period.end_date)) as Array<{
       id: string;
       amount_cents: number;
     }>;

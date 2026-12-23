@@ -8,6 +8,7 @@ import { LocalDocumentStore } from '../../src/server/storage/document-store.js';
 import { ImportService } from '../../src/server/services/import-service.js';
 import { PipelineService } from '../../src/server/services/pipeline-service.js';
 import { defaultRegistry } from '../../src/server/adapters/registry.js';
+import { sgDate } from '../../src/server/lib/sg-time.js';
 
 describe('CLI Integration on fixtures/singapore', () => {
   let tmpDir: string;
@@ -73,11 +74,11 @@ describe('CLI Integration on fixtures/singapore', () => {
 
     const fairpriceObs = statementLines.find((obs: any) => obs.merchant_text.includes('FAIRPRICE FINEST'));
     expect(fairpriceObs).toBeDefined();
-    expect(fairpriceObs!.timestamp).toBe(new Date(2024, 0, 16).getTime());
+    expect(fairpriceObs!.timestamp).toBe(sgDate(2024, 0, 16).getTime());
 
     const mcdonaldsObs = statementLines.find((obs: any) => obs.merchant_text.includes("MCDONALD'S"));
     expect(mcdonaldsObs).toBeDefined();
-    expect(mcdonaldsObs!.timestamp).toBe(new Date(2024, 0, 29).getTime());
+    expect(mcdonaldsObs!.timestamp).toBe(sgDate(2024, 0, 29).getTime());
 
     const statementPeriods = db.prepare('SELECT * FROM statement_periods WHERE account_id = ?').all('ocbc-card-2345') as any[];
     expect(statementPeriods.length).toBeGreaterThanOrEqual(1);

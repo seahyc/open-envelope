@@ -1,5 +1,6 @@
 import type { Adapter, ParsedObservation } from './adapter.js';
 import type { ObservationKind } from '../../shared/types.js';
+import { parseSgDate } from '../lib/sg-time.js';
 
 export interface CsvAdapterConfig {
   accountHint: string;
@@ -114,8 +115,7 @@ export class CsvAdapter implements Adapter {
   }
 
   private parseDate(dateStr: string): number {
-    const date = new Date(dateStr);
-    return date.getTime();
+    return parseSgDate(dateStr);
   }
 
   private parseAmount(amountStr: string): number {

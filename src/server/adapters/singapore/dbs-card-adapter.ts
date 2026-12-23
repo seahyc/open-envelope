@@ -20,6 +20,7 @@ import {
   last4FromDigits,
   lastMoneyAfterLabel,
 } from './statement-layout.js';
+import { sgDate, sgMonth, sgYear } from '../../lib/sg-time.js';
 
 const NAMED_DATE = /^\s*(\d{2})\s+([A-Z]{3})\s+(.*)$/i;
 const TWO_NUMERIC_DATES = /^\s*(\d{2}\/\d{2}\/\d{4})\s+(\d{2}\/\d{2}\/\d{4})\s+(.*)$/;
@@ -52,7 +53,7 @@ export class DbsCardAdapter implements Adapter {
     const period = extractStatementPeriod(text);
     const statementDate = extractStatementDate(text) ?? extractStatementDateUnderHeading(text);
     const headerYear = extractHeaderYear(text);
-    const periodStart = period?.start ?? (statementDate ? new Date(statementDate.getFullYear(), statementDate.getMonth(), 1) : null);
+    const periodStart = period?.start ?? (statementDate ? sgDate(sgYear(statementDate), sgMonth(statementDate), 1) : null);
     const periodEnd = period?.end ?? statementDate ?? null;
 
     const observations = this.parseRows(text, accountHint, periodStart, periodEnd, headerYear);
@@ -200,6 +201,6 @@ export class DbsCardAdapter implements Adapter {
   private parseNumericDate(dateStr: string): number {
     const parts = dateStr.split('/');
     if (parts.length !== 3) return 0;
-    return new Date(parseInt(parts[2]!, 10), parseInt(parts[1]!, 10) - 1, parseInt(parts[0]!, 10)).getTime();
+    return sgDate(parseInt(parts[2]!, 10), parseInt(parts[1]!, 10) - 1, parseInt(parts[0]!, 10)).getTime();
   }
 }

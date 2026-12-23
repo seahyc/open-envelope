@@ -1,5 +1,6 @@
 import type { Adapter, ParsedObservation } from './adapter.js';
 import type { ObservationKind } from '../../shared/types.js';
+import { parseSgDate } from '../lib/sg-time.js';
 
 export interface EmailAlertRule {
   name: string;
@@ -79,7 +80,7 @@ export class EmailAdapter implements Adapter {
     if (this.rule.dateRegex) {
       const dateMatch = body.match(new RegExp(this.rule.dateRegex, 'i'));
       if (dateMatch) {
-        return new Date(dateMatch[1]!).getTime();
+        return parseSgDate(dateMatch[1]!);
       }
     }
     return Date.now();

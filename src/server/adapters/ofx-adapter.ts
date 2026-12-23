@@ -1,5 +1,6 @@
 import type { Adapter, ParsedObservation } from './adapter.js';
 import type { ObservationKind } from '../../shared/types.js';
+import { sgDate } from '../lib/sg-time.js';
 
 export class OfxAdapter implements Adapter {
   readonly name = 'ofx';
@@ -57,7 +58,7 @@ export class OfxAdapter implements Adapter {
     const minute = parseInt(cleaned.substring(10, 12) || '0');
     const second = parseInt(cleaned.substring(12, 14) || '0');
     
-    return new Date(year, month, day, hour, minute, second).getTime();
+    return sgDate(year, month, day, hour, minute, second).getTime();
   }
 
   private mapTrnType(trnType: string, amountCents: number): ObservationKind {
