@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { Ocbc360Adapter } from '../../src/server/adapters/singapore/ocbc-360-adapter.js';
+import { sgDate } from '../../src/server/lib/sg-time.js';
 
 const layouts = join(process.cwd(), 'fixtures/layouts');
 const singapore = join(process.cwd(), 'fixtures/singapore');
@@ -27,19 +28,19 @@ describe('Ocbc360Adapter', () => {
     expect(result.statementPeriod?.accountHint).toBe('501234567001');
     expect(result.statementPeriod?.openingBalanceCents).toBe(123456);
     expect(result.statementPeriod?.closingBalanceCents).toBe(485231);
-    expect(result.statementPeriod?.startDate).toBe(new Date(2026, 7, 1).getTime());
-    expect(result.statementPeriod?.endDate).toBe(new Date(2026, 7, 31).getTime());
+    expect(result.statementPeriod?.startDate).toBe(sgDate(2026, 7, 1).getTime());
+    expect(result.statementPeriod?.endDate).toBe(sgDate(2026, 7, 31).getTime());
 
     const fast = result.observations.find((obs) => obs.merchantText.includes('FAST PAYMENT'));
     expect(fast?.amountCents).toBe(-4000);
-    expect(fast?.timestamp).toBe(new Date(2026, 7, 2).getTime());
+    expect(fast?.timestamp).toBe(sgDate(2026, 7, 2).getTime());
     expect(fast?.merchantText).toMatch(/via PayNow-Mobile/);
     expect(fast?.merchantText).toMatch(/JAMIE LIM/);
     expect(fast?.merchantText).toMatch(/OTHR-REF8891/);
 
     const salary = result.observations.find((obs) => obs.merchantText.includes('SALARY'));
     expect(salary?.amountCents).toBe(350000);
-    expect(salary?.timestamp).toBe(new Date(2026, 7, 5).getTime());
+    expect(salary?.timestamp).toBe(sgDate(2026, 7, 5).getTime());
 
     const fairprice = result.observations.find((obs) => obs.merchantText.includes('NTUC FAIRPRICE'));
     expect(fairprice?.amountCents).toBe(-5620);
@@ -83,8 +84,8 @@ describe('Ocbc360Adapter', () => {
   it('assigns the correct year on a Dec→Jan statement period', async () => {
     const result = await adapter.parse(readFileSync(join(layouts, 'ocbc-360-dec-jan.txt')));
     expect(result.observations).toHaveLength(2);
-    expect(result.observations[0]?.timestamp).toBe(new Date(2025, 11, 28).getTime());
-    expect(result.observations[1]?.timestamp).toBe(new Date(2026, 0, 5).getTime());
+    expect(result.observations[0]?.timestamp).toBe(sgDate(2025, 11, 28).getTime());
+    expect(result.observations[1]?.timestamp).toBe(sgDate(2026, 0, 5).getTime());
     expect(result.statementPeriod?.openingBalanceCents).toBe(100000);
     expect(result.statementPeriod?.closingBalanceCents).toBe(140000);
     const sum = result.observations.reduce((total, obs) => total + obs.amountCents, 0);

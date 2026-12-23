@@ -9,6 +9,7 @@ import { LocalDocumentStore } from '../../src/server/storage/document-store.js';
 import { ImportService } from '../../src/server/services/import-service.js';
 import { PipelineService } from '../../src/server/services/pipeline-service.js';
 import { defaultRegistry } from '../../src/server/adapters/registry.js';
+import { sgDate } from '../../src/server/lib/sg-time.js';
 
 const layouts = join(process.cwd(), 'fixtures/layouts');
 const singapore = join(process.cwd(), 'fixtures/singapore');
@@ -35,14 +36,14 @@ describe('OcbcCardAdapter', () => {
     expect(result.statementPeriod?.openingBalanceCents).toBe(-100000);
     expect(result.statementPeriod?.closingBalanceCents).toBe(-97789);
     expect(result.statementPeriod?.startDate).toBeGreaterThan(0);
-    expect(result.statementPeriod?.endDate).toBe(new Date(2026, 0, 25).getTime());
+    expect(result.statementPeriod?.endDate).toBe(sgDate(2026, 0, 25).getTime());
 
     const dec = result.observations.find((obs) => obs.merchantText.includes('DEC BOOKSTORE'));
     expect(dec?.amountCents).toBe(-5000);
-    expect(dec?.timestamp).toBe(new Date(2025, 11, 28).getTime());
+    expect(dec?.timestamp).toBe(sgDate(2025, 11, 28).getTime());
 
     const jan = result.observations.find((obs) => obs.merchantText.includes('JAN GROCER'));
-    expect(jan?.timestamp).toBe(new Date(2026, 0, 5).getTime());
+    expect(jan?.timestamp).toBe(sgDate(2026, 0, 5).getTime());
 
     const amazon = result.observations.find((obs) => obs.merchantText.includes('AMAZON'));
     expect(amazon?.amountCents).toBe(-9193);
@@ -61,7 +62,7 @@ describe('OcbcCardAdapter', () => {
     expect(bus.every((obs) => obs.amountCents === -123)).toBe(true);
     expect(result.observations.some((obs) => obs.merchantText.includes('ANNUAL FEE WAIVER'))).toBe(false);
     expect(result.observations.some((obs) => /Cardmember Agreement|credit limit|S\$/i.test(obs.merchantText))).toBe(false);
-    expect(result.observations.some((obs) => obs.timestamp === new Date(2026, 2, 25).getTime())).toBe(false);
+    expect(result.observations.some((obs) => obs.timestamp === sgDate(2026, 2, 25).getTime())).toBe(false);
     expect(result.observations.some((obs) => obs.amountCents === -5000 && /CREDIT|MINIMUM/i.test(obs.merchantText))).toBe(false);
 
     const sum = result.observations.reduce((total, obs) => total + obs.amountCents, 0);

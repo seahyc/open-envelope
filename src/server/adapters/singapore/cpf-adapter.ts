@@ -1,6 +1,7 @@
 import type { Adapter, ParsedObservation, ParseResult, StatementPeriod } from '../adapter.js';
 import { extractTextForDetection } from '../../lib/pdf-text-extractor.js';
 import { headerRegion } from './statement-layout.js';
+import { sgDate } from '../../lib/sg-time.js';
 
 const CPF_HEADER =
   /Central Provident Fund Board|CPF Board|CPF\s+(Contribution\s+)?Statement|CENTRAL PROVIDENT FUND/i;
@@ -138,6 +139,6 @@ export class CpfAdapter implements Adapter {
     const month = parseInt(parts[1]!, 10) - 1;
     const year = parseInt(parts[2]!, 10);
 
-    return new Date(year, month, day).getTime();
+    return sgDate(year, month, day).getTime();
   }
 }

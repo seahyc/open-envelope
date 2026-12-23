@@ -1,5 +1,6 @@
 import type { Adapter, ParsedObservation } from './adapter.js';
 import { extractStatementText } from '../lib/pdf-text-extractor.js';
+import { parseSgDate } from '../lib/sg-time.js';
 
 export interface PdfStatementParser {
   accountHintRegex: string;
@@ -49,7 +50,7 @@ export class PdfAdapter implements Adapter {
 
       if (!dateStr || !merchant || !amountStr) continue;
 
-      const timestamp = new Date(dateStr).getTime();
+      const timestamp = parseSgDate(dateStr);
       const amountCents = this.parseAmount(amountStr);
 
       observations.push({

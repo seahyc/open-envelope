@@ -10,9 +10,10 @@ import { LocalDocumentStore } from '../../src/server/storage/document-store.js';
 import { ImportService } from '../../src/server/services/import-service.js';
 import { PipelineService } from '../../src/server/services/pipeline-service.js';
 import { defaultRegistry } from '../../src/server/adapters/registry.js';
-import { ReconciliationService, endOfDay } from '../../src/server/services/reconciliation-service.js';
+import { ReconciliationService } from '../../src/server/services/reconciliation-service.js';
 import { OcbcCardAdapter } from '../../src/server/adapters/singapore/ocbc-card-adapter.js';
 import { Ocbc360Adapter } from '../../src/server/adapters/singapore/ocbc-360-adapter.js';
+import { endOfSgDay, sgDate } from '../../src/server/lib/sg-time.js';
 
 const layouts = join(process.cwd(), 'fixtures/layouts');
 
@@ -69,9 +70,9 @@ describe('OcbcCardAdapter pre-start and gap-day layouts', () => {
   it('parses a Jan 24 cycle with a transaction inside the window', async () => {
     const result = await adapter.parse(readFileSync(join(layouts, 'ocbc-card-cycle-jan.txt')));
     expect(result.observations).toHaveLength(1);
-    expect(result.statementPeriod?.startDate).toBe(new Date(2025, 11, 25).getTime());
-    expect(result.statementPeriod?.endDate).toBe(new Date(2026, 0, 24).getTime());
-    expect(result.observations[0]?.timestamp).toBe(new Date(2026, 0, 10).getTime());
+    expect(result.statementPeriod?.startDate).toBe(sgDate(2025, 11, 25).getTime());
+    expect(result.statementPeriod?.endDate).toBe(sgDate(2026, 0, 24).getTime());
+    expect(result.observations[0]?.timestamp).toBe(sgDate(2026, 0, 10).getTime());
     const sum = result.observations.reduce((total, obs) => total + obs.amountCents, 0);
     expect(result.statementPeriod!.openingBalanceCents + sum).toBe(result.statementPeriod!.closingBalanceCents);
   });
@@ -79,17 +80,17 @@ describe('OcbcCardAdapter pre-start and gap-day layouts', () => {
   it('parses a Feb 28 cycle with a pre-start date and a gap-day date', async () => {
     const result = await adapter.parse(readFileSync(join(layouts, 'ocbc-card-cycle-feb.txt')));
     expect(result.observations).toHaveLength(3);
-    expect(result.statementPeriod?.startDate).toBe(new Date(2026, 0, 29).getTime());
-    expect(result.statementPeriod?.endDate).toBe(new Date(2026, 1, 28).getTime());
+    expect(result.statementPeriod?.startDate).toBe(sgDate(2026, 0, 29).getTime());
+    expect(result.statementPeriod?.endDate).toBe(sgDate(2026, 1, 28).getTime());
 
     const preStart = result.observations.find((obs) => obs.merchantText.includes('PRE START'));
     const gap = result.observations.find((obs) => obs.merchantText.includes('GAP DAY'));
     const inWindow = result.observations.find((obs) => obs.merchantText.includes('FEB COFFEE'));
-    expect(preStart?.timestamp).toBe(new Date(2026, 0, 20).getTime());
-    expect(gap?.timestamp).toBe(new Date(2026, 0, 26).getTime());
-    expect(inWindow?.timestamp).toBe(new Date(2026, 1, 5).getTime());
+    expect(preStart?.timestamp).toBe(sgDate(2026, 0, 20).getTime());
+    expect(gap?.timestamp).toBe(sgDate(2026, 0, 26).getTime());
+    expect(inWindow?.timestamp).toBe(sgDate(2026, 1, 5).getTime());
     expect(preStart!.timestamp).toBeLessThan(result.statementPeriod!.startDate);
-    expect(gap!.timestamp).toBeGreaterThan(new Date(2026, 0, 24).getTime());
+    expect(gap!.timestamp).toBeGreaterThan(sgDate(2026, 0, 24).getTime());
     expect(gap!.timestamp).toBeLessThan(result.statementPeriod!.startDate);
 
     const sum = result.observations.reduce((total, obs) => total + obs.amountCents, 0);
@@ -103,7 +104,7 @@ describe('Ocbc360Adapter boundary-day interest layout', () => {
     const result = await adapter.parse(readFileSync(join(layouts, 'ocbc-360-boundary-interest.txt')));
     const interest = result.observations.find((obs) => obs.merchantText.includes('INTEREST'));
     expect(interest?.amountCents).toBe(125);
-    expect(interest?.timestamp).toBe(new Date(2026, 7, 31).getTime());
+    expect(interest?.timestamp).toBe(sgDate(2026, 7, 31).getTime());
     expect(interest?.timestamp).toBe(result.statementPeriod?.endDate);
     const sum = result.observations.reduce((total, obs) => total + obs.amountCents, 0);
     expect(result.statementPeriod!.openingBalanceCents + sum).toBe(result.statementPeriod!.closingBalanceCents);
@@ -204,13 +205,13 @@ describe('statement period document-sourced reconcile', () => {
     };
     expect(period.status).toBe('balanced');
 
-    const afternoon = new Date(2026, 7, 31, 15, 0, 0).getTime();
+    const afternoon = sgDate(2026, 7, 31, 15, 0, 0).getTime();
     db.prepare("UPDATE transactions SET timestamp = ? WHERE merchant_text LIKE '%INTEREST%'").run(afternoon);
 
     const dateWindow = period.opening_balance_cents + dateWindowSum(db, 'ocbc-360-8888', period.start_date, period.end_date);
     expect(dateWindow).not.toBe(period.closing_balance_cents);
     expect(afternoon).toBeGreaterThan(period.end_date);
-    expect(afternoon).toBeLessThanOrEqual(endOfDay(period.end_date));
+    expect(afternoon).toBeLessThanOrEqual(endOfSgDay(period.end_date));
 
     const result = reconciliation.reconcilePeriod(period.id);
     expect(result.success).toBe(true);
@@ -281,7 +282,7 @@ describe('statement period document-sourced reconcile', () => {
     insertPostedTx(db, {
       accountId: period.account_id,
       amountCents: -200,
-      timestamp: new Date(2026, 0, 12).getTime(),
+      timestamp: sgDate(2026, 0, 12).getTime(),
       merchant: 'ALERT ONLY GRAB',
       observationIds: [],
     });
@@ -307,8 +308,8 @@ describe('src/scripts/reconcile.ts CLI', () => {
         INSERT INTO raw_documents (hash, filename, mime_type, uploaded_at, size_bytes)
         VALUES ('doc-a', 'a.txt', 'text/plain', ?, 10)
       `).run(Date.now());
-      const start = new Date(2026, 0, 1).getTime();
-      const end = new Date(2026, 0, 31).getTime();
+      const start = sgDate(2026, 0, 1).getTime();
+      const end = sgDate(2026, 0, 31).getTime();
       db.prepare(`
         INSERT INTO statement_periods (
           id, account_id, start_date, end_date,

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { DbsAccountAdapter } from '../../src/server/adapters/singapore/dbs-account-adapter.js';
+import { sgDate } from '../../src/server/lib/sg-time.js';
 
 describe('DbsAccountAdapter', () => {
   const adapter = new DbsAccountAdapter();
@@ -16,7 +17,7 @@ describe('DbsAccountAdapter', () => {
     const salary = observations.find((obs) => obs.merchantText.includes('SALARY'));
     expect(salary).toBeDefined();
     expect(salary!.amountCents).toBe(500000);
-    expect(salary!.timestamp).toBe(new Date(2024, 0, 3).getTime());
+    expect(salary!.timestamp).toBe(sgDate(2024, 0, 3).getTime());
 
     const transfer = observations.find((obs) => obs.merchantText.includes('FAST TRANSFER'));
     expect(transfer!.amountCents).toBe(-50000);
@@ -29,11 +30,11 @@ describe('DbsAccountAdapter', () => {
 
     const utilities = observations.find((obs) => obs.merchantText.includes('UTILITIES'));
     expect(utilities!.amountCents).toBe(-14580);
-    expect(utilities!.timestamp).toBe(new Date(2024, 0, 28).getTime());
+    expect(utilities!.timestamp).toBe(sgDate(2024, 0, 28).getTime());
 
     expect(result.statementPeriod).toBeDefined();
-    expect(result.statementPeriod!.startDate).toBe(new Date(2024, 0, 1).getTime());
-    expect(result.statementPeriod!.endDate).toBe(new Date(2024, 0, 31).getTime());
+    expect(result.statementPeriod!.startDate).toBe(sgDate(2024, 0, 1).getTime());
+    expect(result.statementPeriod!.endDate).toBe(sgDate(2024, 0, 31).getTime());
     expect(result.statementPeriod!.openingBalanceCents).toBe(345680);
     expect(result.statementPeriod!.closingBalanceCents).toBe(737262);
 
@@ -50,9 +51,9 @@ describe('DbsAccountAdapter', () => {
     expect(result.statementPeriod?.closingBalanceCents).toBe(97000);
     expect(result.observations[0]?.merchantText).toMatch(/FAST Collection/);
     expect(result.observations[0]?.amountCents).toBe(5000);
-    expect(result.observations[0]?.timestamp).toBe(new Date(2026, 10, 5).getTime());
+    expect(result.observations[0]?.timestamp).toBe(sgDate(2026, 10, 5).getTime());
     expect(result.observations[1]?.amountCents).toBe(-8000);
-    expect(result.observations[1]?.timestamp).toBe(new Date(2026, 10, 12).getTime());
+    expect(result.observations[1]?.timestamp).toBe(sgDate(2026, 10, 12).getTime());
     const sum = result.observations.reduce((total, obs) => total + obs.amountCents, 0);
     expect(100000 + sum).toBe(97000);
   });
@@ -67,7 +68,7 @@ describe('DbsAccountAdapter', () => {
     expect(result.statementPeriod?.closingBalanceCents).toBe(32539);
     expect(result.observations[0]?.merchantText).toMatch(/FAST Collection/);
     expect(result.observations[0]?.amountCents).toBe(2000);
-    expect(result.observations[0]?.timestamp).toBe(new Date(2026, 7, 21).getTime());
+    expect(result.observations[0]?.timestamp).toBe(sgDate(2026, 7, 21).getTime());
     expect(result.observations[1]?.amountCents).toBe(-6000);
     expect(result.observations.some((obs) => /Multiplier/i.test(obs.merchantText))).toBe(false);
     const sum = result.observations.reduce((total, obs) => total + obs.amountCents, 0);
@@ -81,8 +82,8 @@ describe('DbsAccountAdapter', () => {
     expect(result.observations).toHaveLength(0);
     expect(result.statementPeriod?.openingBalanceCents).toBe(123456);
     expect(result.statementPeriod?.closingBalanceCents).toBe(123456);
-    expect(result.statementPeriod?.startDate).toBe(new Date(2026, 9, 1).getTime());
-    expect(result.statementPeriod?.endDate).toBe(new Date(2026, 9, 31).getTime());
+    expect(result.statementPeriod?.startDate).toBe(sgDate(2026, 9, 1).getTime());
+    expect(result.statementPeriod?.endDate).toBe(sgDate(2026, 9, 31).getTime());
   });
 
   it('treats a quiet month with only balances as a valid 0-line statement', async () => {
@@ -91,8 +92,8 @@ describe('DbsAccountAdapter', () => {
     expect(result.statementPeriod?.openingBalanceCents).toBe(32539);
     expect(result.statementPeriod?.closingBalanceCents).toBe(32539);
     expect(result.statementPeriod?.accountHint).toBe('112609016');
-    expect(result.statementPeriod?.startDate).toBe(new Date(2026, 8, 1).getTime());
-    expect(result.statementPeriod?.endDate).toBe(new Date(2026, 8, 30).getTime());
+    expect(result.statementPeriod?.startDate).toBe(sgDate(2026, 8, 1).getTime());
+    expect(result.statementPeriod?.endDate).toBe(sgDate(2026, 8, 30).getTime());
   });
 
   it('detects the bank from statement header text, not the filename', async () => {

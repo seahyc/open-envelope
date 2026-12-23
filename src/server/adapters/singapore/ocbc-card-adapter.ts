@@ -21,6 +21,7 @@ import {
   last4FromDigits,
   lastMoneyAfterLabel,
 } from './statement-layout.js';
+import { sgDate, sgMonth, sgYear } from '../../lib/sg-time.js';
 
 const SLASH_DATE = /^\s*(\d{2})[\/\-](\d{2})(?:[\/\-](\d{2,4}))?\s+(.*)$/;
 const TWO_NAMED_DATES = /^\s*(\d{2}\s+[A-Z]{3})\s+(\d{2}\s+[A-Z]{3})\s+(.*)$/i;
@@ -217,11 +218,11 @@ export class OcbcCardAdapter implements Adapter {
       } else if (yearAnchor) {
         year = yearForMonthAgainstAnchor(month, yearAnchor);
       } else if (periodStart && periodEnd) {
-        year = periodStart.getFullYear() === periodEnd.getFullYear()
-          ? periodStart.getFullYear()
-          : month >= periodStart.getMonth()
-            ? periodStart.getFullYear()
-            : periodEnd.getFullYear();
+        year = sgYear(periodStart) === sgYear(periodEnd)
+          ? sgYear(periodStart)
+          : month >= sgMonth(periodStart)
+            ? sgYear(periodStart)
+            : sgYear(periodEnd);
       } else {
         year = headerYear ?? 1970;
       }
@@ -230,7 +231,7 @@ export class OcbcCardAdapter implements Adapter {
           ? Math.abs(amount.cents)
           : -Math.abs(amount.cents)
         : null;
-      return { timestamp: new Date(year, month, day).getTime(), merchant, amountCents };
+      return { timestamp: sgDate(year, month, day).getTime(), merchant, amountCents };
     }
 
     const named = line.match(TWO_NAMED_DATES);
