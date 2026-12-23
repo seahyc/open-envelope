@@ -82,6 +82,31 @@ export function registerConnectionRoutes(
     });
   });
 
+  // A person adds phones only for themselves: whoever holds a phone's credential controls that
+  // person's sharing switches.
+  app.get('/api/connections/devices', (c) => {
+    const member = memberOf(c);
+    if (!member) return c.json({ error: 'No household member' }, 404);
+    c.header('Cache-Control', 'no-store');
+    return c.json({ devices: deps.connections.listDevices(member.id) });
+  });
+
+  app.post('/api/connections/devices', async (c) => {
+    const member = memberOf(c);
+    if (!member) return c.json({ error: 'No household member' }, 404);
+    const body = await c.req.json().catch(() => ({})) as { label?: unknown };
+    const label = typeof body.label === 'string' ? body.label.trim().slice(0, 40) || null : null;
+    c.header('Cache-Control', 'no-store');
+    return c.json({ ...deps.connections.addDevice(member, label), url: `${originFrom(c)}/api/ingest/location` });
+  });
+
+  app.post('/api/connections/devices/:id/revoke', (c) => {
+    const member = memberOf(c);
+    if (!member) return c.json({ error: 'No household member' }, 404);
+    if (!deps.connections.revokeDevice(member, c.req.param('id'))) return c.json({ error: 'No such device' }, 404);
+    return c.json({ ok: true });
+  });
+
   app.post('/api/connections/extension', (c) => {
     const member = memberOf(c);
     if (!member) return c.json({ error: 'No household member' }, 404);

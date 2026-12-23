@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { contextFlag } from '../../lib/context-flags.js';
 import { hashSecret, verifySecret } from '../../lib/sealed-secret.js';
 import { householdIdForMember, resolveCurrentMember, slugFromName, type MemberRow } from '../../lib/member-identity.js';
+import { ownerOfHousehold } from '../../lib/privacy.js';
 import { hh } from '../../lib/tenancy.js';
 import { GMAIL_RECEIPT_FILTER } from './gmail-filter.js';
 import type { GmailForwardingVerify } from './gmail-verify.js';
@@ -180,7 +181,44 @@ export class ConnectionsService {
     const deviceId = `${slugFromName(member.name)}-phone`;
     const secret = crypto.randomBytes(18).toString('base64url');
     this.location.upsertDevice(deviceId, member.id, secret);
+    // The person asked for this credential again, so an earlier revocation no longer applies.
+    this.db.prepare('UPDATE location_devices SET revoked_at = NULL WHERE id = ?').run(deviceId);
     return { deviceId, secret };
+  }
+
+  /** The person's phone credentials, revoked ones included. */
+  listDevices(memberId: string): Array<{ id: string; label: string | null; createdAt: number; revokedAt: number | null }> {
+    return (this.db.prepare(
+      'SELECT id, label, created_at, revoked_at FROM location_devices WHERE member_id = ? ORDER BY created_at, id',
+    ).all(memberId) as Array<{ id: string; label: string | null; created_at: number; revoked_at: number | null }>)
+      .map((d) => ({ id: d.id, label: d.label, createdAt: d.created_at, revokedAt: d.revoked_at }));
+  }
+
+  /** A further credential for one more phone. The secret is returned once and only its hash kept. */
+  addDevice(member: MemberRow, label: string | null): { deviceId: string; secret: string } {
+    const deviceId = `${slugFromName(member.name)}-${crypto.randomBytes(4).toString('hex')}`;
+    const secret = crypto.randomBytes(18).toString('base64url');
+    this.location.upsertDevice(deviceId, member.id, secret);
+    this.db.prepare('UPDATE location_devices SET label = ? WHERE id = ?').run(label, deviceId);
+    return { deviceId, secret };
+  }
+
+  /**
+   * Turn one credential off. The person can revoke their own; the household owner can also revoke
+   * anyone's in the household, which only ever stops data arriving.
+   */
+  revokeDevice(actor: MemberRow, deviceId: string): boolean {
+    const device = this.db.prepare('SELECT member_id FROM location_devices WHERE id = ?')
+      .get(deviceId) as { member_id: string } | undefined;
+    if (!device) return false;
+    if (device.member_id !== actor.id) {
+      const household = householdIdForMember(this.db, device.member_id);
+      if (!household || ownerOfHousehold(this.db, household)?.id !== actor.id) return false;
+    }
+    this.db.prepare('UPDATE location_devices SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?')
+      .run(this.now(), deviceId);
+    this.db.prepare('DELETE FROM phone_devices WHERE device_id = ?').run(deviceId);
+    return true;
   }
 
   mintExtension(member: MemberRow): { token: string; tokenId: string } {
@@ -338,7 +376,7 @@ export class ConnectionsService {
 
   private locationCard(member: MemberRow): SourceCard {
     const device = this.db.prepare(
-      'SELECT id FROM location_devices WHERE member_id = ? ORDER BY created_at LIMIT 1',
+      'SELECT id FROM location_devices WHERE member_id = ? AND revoked_at IS NULL ORDER BY created_at LIMIT 1',
     ).get(member.id) as { id: string } | undefined;
     const stats = this.db.prepare(
       `SELECT COUNT(*) as n, MAX(received_at) as last FROM location_points WHERE member_id = ?`,

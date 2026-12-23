@@ -3,6 +3,9 @@ import type Database from 'better-sqlite3';
 import { contextFlag } from '../../lib/context-flags.js';
 import { normalizeMerchantKey } from '../../categoriser/normalize.js';
 import { hh } from '../../lib/tenancy.js';
+import { ownerOfHousehold } from '../../lib/privacy.js';
+import { HOUSEHOLD_READER } from '../personal/today.js';
+import { SharingService } from '../personal/sharing.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const HALF_HOUR = 30 * 60 * 1000;
@@ -194,16 +197,26 @@ export class TriangulateService {
   }
 
   private matchPlaces(tx: { id: string; merchant_text: string; timestamp: number }): number {
-    const visits = this.db.prepare(`
-      SELECT id, place_name, arrived_at, left_at
+    // Card transactions are the owner's to read, so another person's visits count only while they
+    // share their precise location with the household.
+    const sharing = new SharingService(this.db, this.now);
+    const owner = ownerOfHousehold(this.db, hh());
+    const visits = (this.db.prepare(`
+      SELECT id, member_id, place_name, arrived_at, left_at
       FROM place_visits
       WHERE arrived_at - ? <= ? AND left_at + ? >= ?
     `).all(HALF_HOUR, tx.timestamp, HALF_HOUR, tx.timestamp) as Array<{
       id: string;
+      member_id: string;
       place_name: string | null;
       arrived_at: number;
       left_at: number;
-    }>;
+    }>).filter((visit) => {
+      if (!owner || visit.member_id === owner.id) return true;
+      const grant = sharing.effective(visit.member_id, HOUSEHOLD_READER, 'location');
+      const visible = sharing.visibleAt(visit.member_id, grant.since);
+      return grant.level === 'precise' && visible(visit.arrived_at) && visible(visit.left_at);
+    });
     const merchantKey = normalizeMerchantKey(tx.merchant_text);
     let created = 0;
     for (const visit of visits) {

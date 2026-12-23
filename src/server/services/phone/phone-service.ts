@@ -10,6 +10,7 @@ import { parseBasic } from '../context/location-ingest.js';
 import { haversineMeters } from '../context/place-visits.js';
 import { HOUSEHOLD_READER, today, type Money } from '../personal/today.js';
 import { ObservationService, SAMPLES_MAX } from '../personal/observations.js';
+import { screens } from '../personal/screens.js';
 import { SHARE_LEVELS, SharingService, type ShareKind, type ShareLevel } from '../personal/sharing.js';
 import type { ApnsEnv, ApnsTransport } from './apns.js';
 import { parsePushPublicKey, sealForDevice } from './push-crypto.js';
@@ -196,7 +197,7 @@ export class PhoneService {
     const basic = parseBasic(authorization);
     if (!basic) return null;
     const device = this.db.prepare(
-      'SELECT id, member_id, secret_salt, secret_hash FROM location_devices WHERE id = ?',
+      'SELECT id, member_id, secret_salt, secret_hash FROM location_devices WHERE id = ? AND revoked_at IS NULL',
     ).get(basic.user) as { id: string; member_id: string; secret_salt: string; secret_hash: string } | undefined;
     if (!device) return null;
     const presented = digest(`${basic.user}:${basic.pass}`);
@@ -428,6 +429,23 @@ export class PhoneService {
     };
   }
 
+  /** What this person's app shows, decided here so it can change without an app release. */
+  screens(device: DeviceRow, query: { platform?: string; version?: string }): PhoneResult {
+    const me = this.db.prepare('SELECT role FROM household_members WHERE id = ?')
+      .get(device.member_id) as { role: string } | undefined;
+    const others = this.db.prepare('SELECT 1 FROM household_members WHERE household_id = ? AND id != ?')
+      .get(device.household_id, device.member_id);
+    return {
+      status: 200,
+      body: screens({
+        owner: me?.role === 'owner',
+        household: Boolean(others),
+        location: contextFlag('location'),
+        questions: [...this.agents.values()].some((agent) => agent.memberId === device.member_id),
+      }, query),
+    };
+  }
+
   /** Health samples from the person's own phone. */
   health(device: DeviceRow, body: unknown): PhoneResult {
     const samples = (body as { samples?: unknown } | null)?.samples;
@@ -456,6 +474,11 @@ export class PhoneService {
       status: 200,
       body: {
         member: name?.name ?? member,
+        // Every credential that can act as this person, so none can exist unseen.
+        devices: (this.db.prepare(
+          'SELECT id, label, created_at FROM location_devices WHERE member_id = ? AND revoked_at IS NULL ORDER BY created_at, id',
+        ).all(member) as Array<{ id: string; label: string | null; created_at: number }>)
+          .map((d) => ({ id: d.id, label: d.label, createdAt: d.created_at, current: d.id === device.id })),
         paused: this.sharing.paused(member),
         consumers: [...scopes.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([consumer, set]) => {
           const can = (list: string[]) => list.some((s) => set.has(s));

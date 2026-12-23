@@ -1104,6 +1104,16 @@ export const migrations: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_wealth_balances_place ON wealth_balances(place_id, as_of);
     `,
   },
+  {
+    // One person can hold several phone credentials, each revoked on its own. The row stays,
+    // because stored points refer to the device that sent them.
+    version: 27,
+    name: 'device_revocation',
+    up: `
+      ALTER TABLE location_devices ADD COLUMN label TEXT;
+      ALTER TABLE location_devices ADD COLUMN revoked_at INTEGER;
+    `,
+  },
 ];
 
 export function runMigrations(

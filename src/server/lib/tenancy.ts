@@ -61,6 +61,7 @@ export const TENANT_TABLES = [
   'phone_devices',
   'phone_prompts',
   'phone_quiet_places',
+  'personal_observations',
   'fitness_sets',
   'fitness_workouts',
   'fitness_body_metrics',
