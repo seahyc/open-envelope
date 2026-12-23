@@ -5,6 +5,7 @@ import { householdIdForMember } from '../../lib/member-identity.js';
 import { DEFAULT_HOUSEHOLD_ID } from '../../lib/tenancy.js';
 import { CfoService } from '../cfo-service.js';
 import { haversineMeters } from '../context/place-visits.js';
+import { HOME_RADIUS_M, TRAVEL_RADIUS_M, isFresh, presenceFrom } from '../personal/presence.js';
 import { ObservationService } from '../personal/observations.js';
 import { SharingService } from '../personal/sharing.js';
 
@@ -43,12 +44,7 @@ const TOKEN_PREFIX = 'oer';
 const AUTH_FAILURE_MAX = 20;
 const RATE_WINDOW_MS = 60_000;
 
-/** Within this of home counts as home. */
-export const HOME_RADIUS_M = 300;
-/** Further than this from home counts as travelling (another city or country). */
-export const TRAVEL_RADIUS_M = 50_000;
-/** A point older than this says nothing about where YC is now. */
-export const PRESENCE_MAX_AGE_MS = 24 * 3_600_000;
+export { HOME_RADIUS_M, TRAVEL_RADIUS_M };
 /** The feed keeps the first point of each window, plus every arrival, departure and motion change. */
 export const POINT_SAMPLE_MS = 15 * 60_000;
 export const EVENTS_PAGE_MAX = 500;
@@ -332,15 +328,13 @@ export class AgentReadService {
     }
     const point = this.sharedPoint(agent.memberId, grant.since);
     const home = this.homeFor(agent.memberId);
-    let state: 'home' | 'away' | 'travelling' | 'unknown' = 'unknown';
-    let reason = 'no location yet';
-    if (point && now - point.recorded_at > PRESENCE_MAX_AGE_MS) reason = 'last location is over a day old';
-    else if (point && !home) reason = 'home not known yet';
-    else if (point && home) {
-      const distance = haversineMeters(home, point);
-      state = distance <= HOME_RADIUS_M ? 'home' : distance >= TRAVEL_RADIUS_M ? 'travelling' : 'away';
-      reason = home.source === 'config' ? 'distance from AGENT_HOME' : 'distance from the most visited place';
-    }
+    const { state, reason: why } = presenceFrom(this.db, agent.memberId, point, home, now);
+    const reason = {
+      'no-location': 'no location yet',
+      stale: `no location for ${Math.round((now - (point?.recorded_at ?? now)) / 3_600_000)} hours`,
+      'no-home': 'home not known yet',
+      ok: home?.source === 'config' ? 'distance from AGENT_HOME' : 'distance from the most visited place',
+    }[why];
     const extra = safeJson(point?.raw_json ?? null);
     return {
       status: 200,
@@ -380,6 +374,8 @@ export class AgentReadService {
               accuracyM: point.accuracy_m,
               recordedAt: point.recorded_at,
               ageSeconds: Math.round((now - point.recorded_at) / 1000),
+              // False once the point is too old to say where the person is now.
+              fresh: isFresh(this.db, agent.memberId, point, now),
               motion: extra.motion ?? null,
               battery: extra.batt ?? null,
               network: extra.conn ?? null,

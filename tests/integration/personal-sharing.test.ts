@@ -54,6 +54,7 @@ describe('sharing a person\'s data', () => {
     const phone = new PhoneService(db, null, () => now);
     phone.readers = (member) => agentRead.consumersFor(member);
     phone.homeFor = (member) => agentRead.homeFor(member);
+    phone.money = () => ({ month: '2026-11', spentCents: 100, inCents: 200, currency: 'SGD', runwayMonths: 5, asOf: START });
     app = new Hono();
     registerLocationIngestRoute(app, { locationIngest: location, triangulate: { forRecentTransactions: () => 0 } });
     registerPhoneRoutes(app, { phone });
@@ -77,7 +78,7 @@ describe('sharing a person\'s data', () => {
     expect((await json('/api/agent/events', bearer('house-sam'))).events).toEqual([]);
     expect((await call('GET', '/api/agent/fitness/summary', bearer('house-sam'))).status).toBe(403);
     const state = await json('/api/ingest/phone/sharing', basic('s-phone'));
-    expect(state).toMatchObject({ member: 'Sam', paused: false, consumers: [{ name: 'house-sam', location: 'off', health: 'off' }] });
+    expect(state).toMatchObject({ member: 'Sam', paused: false, consumers: [{ name: 'house-sam', location: 'off', health: 'off' }, { name: 'household', location: 'off', health: null }] });
   });
 
   it('gives coarse readers home or away and nothing with coordinates', async () => {
@@ -130,6 +131,46 @@ describe('sharing a person\'s data', () => {
     expect((await json('/api/agent/fitness/workouts', bearer('house'))).workouts).toHaveLength(1);
     expect((await json('/api/agent/fitness/body', bearer('house'))).metrics).toHaveLength(1);
     expect((await call('GET', '/api/agent/observations', bearer('coach'))).status).toBe(200);
+  });
+
+  it('says unknown, not home or away, once the point is too old', async () => {
+    const arrived = now;
+    await point('a-phone', arrived);
+    const state = async () => (await json('/api/agent/presence', bearer('house'))).state;
+    // Arrived and not left: the position holds through a night, then stops.
+    now = arrived + 11 * 60 * MIN;
+    expect(await state()).toBe('home');
+    now = arrived + 13 * 60 * MIN;
+    expect(await json('/api/agent/presence', bearer('house'))).toMatchObject({ state: 'unknown', reason: 'no location for 13 hours', lastSeenAt: arrived });
+    expect((await json('/api/agent/location', bearer('house'))).location.fresh).toBe(false);
+    // A point that is not a stay goes stale after two hours.
+    await call('POST', '/api/ingest/location', basic('a-phone'), { _type: 'location', lat: 1.35, lon: 103.9, tst: Math.floor(now / 1000), acc: 20 });
+    now += 119 * MIN;
+    expect(await state()).toBe('away');
+    now += 2 * MIN;
+    expect(await state()).toBe('unknown');
+  });
+
+  it('shows each person their own day, and each other only as far as shared', async () => {
+    await point('a-phone');
+    await point('s-phone');
+    await call('POST', '/api/ingest/phone/health', basic('a-phone'), { samples: [
+      { key: 's1', kind: 'steps', source: 'healthkit', value: 1200, unit: 'count', start: now },
+      { key: 'n1', kind: 'sleep_core', source: 'healthkit', start: now - 8 * 60 * MIN, end: now - 60 * MIN },
+      { key: 'n2', kind: 'sleep_asleep', source: 'ring', start: now - 8 * 60 * MIN, end: now - 60 * MIN },
+    ] });
+    const mine = await json('/api/ingest/phone/today', basic('a-phone'));
+    expect(mine).toMatchObject({ member: 'Alex', where: { state: 'home' }, body: { steps: 1200, sleepMinutes: 420 }, food: null, money: { spentCents: 100 } });
+    expect(mine.home).toEqual([{ name: 'Sam', state: 'not_shared', placeName: null, asOf: null }]);
+    const theirs = await json('/api/ingest/phone/today', basic('s-phone'));
+    expect(theirs.money).toBeNull();
+    expect(theirs.body.steps).toBeNull();
+    expect(theirs.home).toMatchObject([{ name: 'Alex', state: 'home' }]);
+    now += MIN;
+    await set('s-phone', { consumer: 'household', kind: 'location', level: 'coarse' });
+    now += MIN;
+    await point('s-phone');
+    expect((await json('/api/ingest/phone/today', basic('a-phone'))).home).toMatchObject([{ name: 'Sam', state: 'home', placeName: null }]);
   });
 
   it('offers the phone its own places to watch', async () => {
