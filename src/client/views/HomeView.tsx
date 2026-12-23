@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiClientError } from '../api';
 import { formatDollars, formatMonth, formatShortDate } from '../format';
+import { missingInputs, oneOffMonths } from '../cfo-display';
 import type { BalanceSuggestion, CfoPlace, CfoSnapshot } from '../../server/services/cfo-service';
 
 const KIND_LABEL: Record<CfoPlace['kind'], string> = {
@@ -55,6 +56,7 @@ export function HomeView({ onImport }: HomeViewProps) {
   if (!cfo) return slow ? <div className="skeleton" role="status">░░░░░░░░░░░░░░░░░░░░</div> : null;
 
   const { netWorth, flow, runway, freedom, stage, action } = cfo;
+  const missing = missingInputs(cfo);
   const act = () => {
     if (action.kind === 'add-statements') return onImport();
     if (action.kind === 'enter-balances') return setEntryOpen(true);
@@ -95,11 +97,22 @@ export function HomeView({ onImport }: HomeViewProps) {
         ) : null}
       </section>
 
+      {missing.length > 0 ? (
+        <section className="cfo-missing" data-testid="home-missing" aria-label="What is missing">
+          <h2>What’s missing</h2>
+          <ul>
+            {missing.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </section>
+      ) : null}
+
       <section className="cfo-facts" data-testid="home-facts">
         <Fact
           label="You keep"
           value={flow.savingsRate === null ? null : `${Math.round(flow.savingsRate * 100)}%`}
-          note={flow.savingsRate === null ? 'Needs a complete month with income' : `of income, ${basis}${flow.oneOffCents > 0 ? `, before ${formatDollars(flow.oneOffCents)} of one-off costs` : ''}`}
+          note={flow.savingsRate === null
+            ? (missing.length > 0 ? 'Not enough complete input yet; see what’s missing above' : 'Needs a complete month with income')
+            : `of income, ${basis}${flow.oneOffCents > 0 ? `, before ${formatDollars(flow.oneOffCents)} of one-off costs` : ''}`}
           warn={flow.savingsRate !== null && !flow.current ? 'Newer months incomplete' : null}
         />
         <Fact
@@ -183,38 +196,46 @@ function Fact({ label, value, note, warn }: { label: string; value: string | nul
 
 function MonthChart({ flow }: { flow: CfoSnapshot['flow'] }) {
   const months = flow.months.slice(-6);
+  const oneOffs = oneOffMonths(flow);
   const [picked, setPicked] = useState<string | null>(null);
   if (months.length === 0) return null;
   const shown = months.find((m) => m.month === picked) ?? months[months.length - 1]!;
   const max = Math.max(1, ...months.flatMap((m) => [m.inCents, m.outCents]));
   const height = (cents: number) => Math.max(cents > 0 ? 2 : 0, Math.round((cents / max) * CHART_H));
+  const anyOneOff = months.some((m) => oneOffs.has(m.month));
   return (
     <section className="cfo-months" data-testid="home-months">
       <h2>In and out</h2>
       <div className="cfo-legend">
         <span><i className="in" /> In {formatDollars(shown.inCents)}</span>
         <span><i className="out" /> Out {formatDollars(shown.outCents)}</span>
-        {shown.oneOffCents > 0 ? <span className="home-muted">One-off {formatDollars(shown.oneOffCents)}, not charted</span> : null}
+        {shown.oneOffCents > 0 ? <span className="home-muted">One-off {formatDollars(shown.oneOffCents)}, marked 1×, not averaged</span> : null}
+        {anyOneOff ? <span><i className="oneoff-key">1×</i> one-off month</span> : null}
         <span className="home-muted">{formatMonth(shown.month)}</span>
       </div>
       <div className="cfo-bars">
-        {months.map((m) => (
-          <button
-            key={m.month}
-            type="button"
-            className={m.month === shown.month ? 'active' : ''}
-            onClick={() => setPicked(m.month)}
-            onMouseEnter={() => setPicked(m.month)}
-            onFocus={() => setPicked(m.month)}
-            aria-label={`${formatMonth(m.month)}: in ${formatDollars(m.inCents)}, out ${formatDollars(m.outCents)}`}
-          >
-            <span className="pair" style={{ height: CHART_H }}>
-              <i className="in" style={{ height: height(m.inCents) }} />
-              <i className="out" style={{ height: height(m.outCents) }} />
-            </span>
-            <span className="tick">{formatMonth(m.month).split(' ')[0]}</span>
-          </button>
-        ))}
+        {months.map((m) => {
+          const oneOff = oneOffs.has(m.month);
+          return (
+            <button
+              key={m.month}
+              type="button"
+              className={`${m.month === shown.month ? 'active' : ''} ${oneOff ? 'one-off' : ''}`.trim()}
+              onClick={() => setPicked(m.month)}
+              onMouseEnter={() => setPicked(m.month)}
+              onFocus={() => setPicked(m.month)}
+              aria-label={`${formatMonth(m.month)}: in ${formatDollars(m.inCents)}, out ${formatDollars(m.outCents)}${oneOff ? `, one-off ${formatDollars(m.oneOffCents)}` : ''}`}
+              data-one-off={oneOff ? 'true' : undefined}
+            >
+              <span className="pair" style={{ height: CHART_H }}>
+                {oneOff ? <span className="oneoff-flag" aria-hidden="true">1×</span> : null}
+                <i className="in" style={{ height: height(m.inCents) }} />
+                <i className="out" style={{ height: height(m.outCents) }} />
+              </span>
+              <span className="tick">{formatMonth(m.month).split(' ')[0]}</span>
+            </button>
+          );
+        })}
       </div>
       {flow.leavesOut.length > 0 ? <p className="home-muted">Leaves out spending from {flow.leavesOut.join(' and ')}, which have no statements here.</p> : null}
       {flow.unsortedShare !== null && flow.unsortedShare >= 0.05 ? (
