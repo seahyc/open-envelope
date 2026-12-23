@@ -214,7 +214,7 @@ export class SortingService {
     return titleCaseName(shown) || merchant;
   }
 
-  /** What this household sorts money into most, so the likely answers come first. */
+  /** What this household sorts money into most, so the likely answers come first. Bank interest names itself and is not asked about. */
   private usualCategories(): Record<'in' | 'out', string[]> {
     const rows = this.db.prepare(`
       SELECT category, amount_cents > 0 AS incoming, SUM(ABS(amount_cents)) AS cents FROM transactions
@@ -223,7 +223,7 @@ export class SortingService {
     const pick = (incoming: number) => rows
       .filter((row) => row.incoming === incoming)
       .map((row) => findCategory(this.schema, row.category))
-      .filter((node) => node && (incoming ? node.kind !== 'expense' : node.kind !== 'income' && node.kind !== 'interest'))
+      .filter((node) => node && (incoming ? node.kind !== 'expense' && node.kind !== 'interest' && !/cash-accounts/.test(node.id) : node.kind !== 'income' && node.kind !== 'interest'))
       .map((node) => node!.id);
     const transfer = this.schema.categories.find((node) => /^(?:transfer|xfer\.own)$/.test(node.id))?.id;
     const withTransfer = (ids: string[]) => {

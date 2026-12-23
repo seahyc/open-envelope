@@ -192,7 +192,7 @@ function QuestionCard({ question, list, categories, onSort, onLater }: {
 }) {
   const [picked, setPicked] = useState(() => new Set(question.payments.map((payment) => payment.id)));
   // What someone is paid for changes; what a shop sells does not.
-  const [remember, setRemember] = useState(!question.person);
+  const [remember, setRemember] = useState(!question.person && question.count > 1);
   const [busy, setBusy] = useState(false);
   const incoming = question.totalCents > 0;
   const many = question.count > 1;
