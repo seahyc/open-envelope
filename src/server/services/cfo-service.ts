@@ -23,7 +23,7 @@ export const TARGET_RUNWAY_MONTHS = 6;
 export const BAD_DEBT_BPS = 500;
 /** One-off movements this large (a home, a car) are not month-to-month spending. */
 export const CAPITAL_MIN_CENTS = 10_000_000;
-/** A single payment above this share of a month's income is a one-off, unless it keeps coming back. */
+/** A single payment, or refund, above this share of a month's income is a one-off, unless it keeps coming back. */
 export const ONE_OFF_INCOME_SHARE = 0.2;
 /** Paying the same payee that much in this many months makes it a regular cost, such as rent. */
 const REGULAR_MONTHS = 3;
@@ -424,11 +424,11 @@ export class CfoService {
     const large = income > 0 ? income * ONE_OFF_INCOME_SHARE : Infinity;
     const largeMonths = new Map<string, Set<string>>();
     for (const { row, cents, payee } of spent) {
-      if (cents > large) largeMonths.set(payee, (largeMonths.get(payee) ?? new Set()).add(row.month));
+      if (Math.abs(cents) > large) largeMonths.set(payee, (largeMonths.get(payee) ?? new Set()).add(row.month));
     }
     const everyday: Array<{ month: string; category: string; cents: number }> = [];
     for (const { row, cents, payee, category } of spent) {
-      if (cents > large && largeMonths.get(payee)!.size < REGULAR_MONTHS) {
+      if (Math.abs(cents) > large && largeMonths.get(payee)!.size < REGULAR_MONTHS) {
         row.oneOffCents += cents;
         continue;
       }
