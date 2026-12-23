@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { logger } from '../../lib/logger.js';
 import { householdIdForMember } from '../../lib/member-identity.js';
 import { DEFAULT_HOUSEHOLD_ID } from '../../lib/tenancy.js';
+import { CfoService } from '../cfo-service.js';
 import { haversineMeters } from '../context/place-visits.js';
 import { ObservationService } from '../personal/observations.js';
 import { SharingService } from '../personal/sharing.js';
@@ -23,7 +24,7 @@ import { SharingService } from '../personal/sharing.js';
  * Scopes:
  * - `presence`: home / away / travelling / unknown, and how old that is. No coordinates.
  * - `location`: the last point (coordinates, battery, motion) and recent place visits.
- * - `finance`: recent transactions, envelopes and a month's budget.
+ * - `finance`: recent transactions, envelopes, a month's budget and the CFO snapshot (cfo-service.ts).
  * - `shared-finance`: only the household's shared money, as `AGENT_SHARED_FINANCE` defines it (see
  *   `parseSharedRules`): transactions on shared accounts, in shared categories or envelopes, or to and from
  *   named people, and only the shared envelopes. Empty rules (the default) share nothing. For an assistant
@@ -427,6 +428,12 @@ export class AgentReadService {
         })),
       },
     };
+  }
+
+  /** The same facts the home screen shows. Read `complete` and `missing` before quoting a figure. */
+  cfo(agent: ReadAgent): ReadResult {
+    if (!agent.scopes.has('finance')) return { status: 403, body: { error: 'scope' } };
+    return { status: 200, body: new CfoService(this.db, this.now).snapshot(agent.householdId) as unknown as Record<string, unknown> };
   }
 
   envelopes(agent: ReadAgent): ReadResult {

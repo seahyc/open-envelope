@@ -441,19 +441,8 @@ h2,
   cursor: pointer;
 }
 
-.home-glance {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
 
-.home-glance > .card {
-  margin-bottom: 0;
-}
 
-.home-section h2 {
-  margin-bottom: 8px;
-}
 
 .home-spend-total {
   font-family: var(--font-mono);
@@ -463,19 +452,8 @@ h2,
   margin: 4px 0 8px;
 }
 
-.home-delta {
-  font-size: 13px;
-  color: var(--ink-2);
-  margin: 0 0 12px;
-}
 
-.home-delta.up {
-  color: var(--accent);
-}
 
-.home-delta.down {
-  color: var(--ok);
-}
 
 .home-muted {
   font-size: 13px;
@@ -527,8 +505,51 @@ h2,
   padding: 0;
 }
 
-.home-networth {
-  margin-bottom: 8px;
+
+/* Home: net worth, the next step, three facts, months, places. */
+.cfo { display: flex; flex-direction: column; gap: 28px; padding-bottom: 24px; }
+.cfo h2 { font-size: 20px; line-height: 26px; margin: 0 0 8px; }
+.cfo-big { font-family: var(--font-mono); font-weight: 700; font-size: clamp(34px, 11vw, 56px); line-height: 1.15; margin: 4px 0; letter-spacing: -0.03em; }
+.cfo-warn { font-size: 13px; color: #8a4b00; margin: 0; }
+.cfo-next { border: 2px solid var(--ink); border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow-pixel); }
+.cfo-next h2 { margin-top: 6px; }
+.cfo-next p { margin: 0 0 16px; font-size: 14px; line-height: 20px; }
+.cfo-next p:last-child { margin-bottom: 0; }
+.cfo-steps { display: flex; gap: 4px; list-style: none; margin: 0 0 12px; padding: 0; }
+.cfo-steps li { flex: 1; height: 8px; background: var(--line); }
+.cfo-steps li.done { background: var(--ok); }
+.cfo-steps li.now { background: var(--ink); }
+.cfo-facts { display: grid; grid-template-columns: 1fr; border-top: 1px solid var(--line); }
+.cfo-fact { display: grid; grid-template-columns: 92px 1fr; column-gap: 12px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.cfo-fact-value { font-family: var(--font-mono); font-weight: 700; font-size: 24px; }
+.cfo-fact p { grid-column: 2; }
+.cfo-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; margin-bottom: 12px; }
+.cfo-legend i { display: inline-block; width: 10px; height: 10px; }
+.cfo-months i.in { background: #2a78d6; }
+.cfo-months i.out { background: #eb6834; }
+.cfo-bars { display: flex; border-bottom: 0; }
+.cfo-bars button { flex: 1; min-width: 0; padding: 0; border: 0; background: none; cursor: pointer; }
+.cfo-bars .pair { display: flex; align-items: flex-end; justify-content: center; gap: 2px; border-bottom: 1px solid var(--ink-3); }
+.cfo-bars .pair i { width: 16px; border-radius: 4px 4px 0 0; }
+.cfo-bars .tick { display: block; font-size: 13px; color: var(--ink-2); padding: 6px 0; }
+.cfo-bars .active { background: var(--wash); }
+.cfo-bars .active .tick { color: var(--ink); font-weight: 700; }
+.cfo-months > p { margin-top: 8px; }
+.cfo-places { scroll-margin-top: 16px; }
+.cfo-places h3 { margin: 16px 0 0; }
+.cfo-places > .btn { margin-top: 16px; }
+.cfo-row { width: 100%; border-width: 0 0 1px; background: none; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.cfo-row .amount { flex-shrink: 0; }
+.cfo-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px 0 16px; }
+.cfo-form label { display: grid; gap: 4px; font-size: 13px; min-width: 0; }
+.cfo-form input, .cfo-form select { width: 100%; border: 2px solid var(--ink-3); border-radius: 8px; padding: 0 10px; background: var(--paper); min-height: 48px; font-size: 16px; }
+.cfo-form > p, .cfo-form-actions { grid-column: 1 / -1; }
+.cfo-form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.cfo-how summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 14px; }
+.cfo-how li { font-size: 14px; line-height: 20px; margin-bottom: 6px; }
+@media (min-width: 720px) {
+  .cfo-facts { grid-template-columns: repeat(3, 1fr); gap: 24px; }
+  .cfo-fact { display: block; }
 }
 
 .review-probably {
@@ -994,18 +1015,6 @@ h2,
     align-items: start;
   }
 
-  .home-glance {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 16px;
-    align-items: start;
-  }
-
-  .home-glance > .hero,
-  .home-glance > .todo-link,
-  .home-glance > [data-testid="home-recent"] {
-    grid-column: 1 / -1;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

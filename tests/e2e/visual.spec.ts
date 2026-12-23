@@ -9,21 +9,6 @@ async function shot(page: import('@playwright/test').Page, name: string, width: 
   await page.screenshot({ path: `${ART}/${name}_${width}.png`, fullPage });
 }
 
-async function assertCenteredInMain(
-  page: import('@playwright/test').Page,
-  testId: string,
-  tolerance = 8
-) {
-  const main = page.locator('main.shell-main');
-  const el = page.getByTestId(testId);
-  const mainBox = await main.boundingBox();
-  const box = await el.boundingBox();
-  expect(mainBox, `main box for ${testId}`).toBeTruthy();
-  expect(box, `${testId} box`).toBeTruthy();
-  const left = box!.x - mainBox!.x;
-  const right = mainBox!.x + mainBox!.width - (box!.x + box!.width);
-  expect(Math.abs(left - right), `${testId} left ${left} vs right ${right}`).toBeLessThanOrEqual(tolerance);
-}
 
 test.describe('Charlie visual', () => {
   test.beforeAll(() => {
@@ -37,48 +22,11 @@ test.describe('Charlie visual', () => {
 
     await page.goto('/');
     await expect(page.getByTestId('home-shell')).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByTestId('home-hero')).toBeVisible();
-    await expect(page.getByTestId('home-cta')).toBeVisible();
-    await expect(page.getByTestId('home-budget-pill')).toBeVisible();
-    await expect(page.getByTestId('home-hero')).not.toContainText('Ready to assign');
-    await expect(page.getByTestId('home-hero')).not.toContainText('S$0.00');
-    await expect(page.getByTestId('home-spent')).toBeVisible();
-    await expect(page.getByTestId('home-accounts')).toBeVisible();
-    await expect(page.getByTestId('home-recent')).toBeVisible();
-    await expect(page.getByTestId('home-account-uiseed-visa')).toContainText('needs starting balance');
-    await expect(page.getByTestId('home-recent')).not.toContainText(/FAST PAYMENT via PayNow/i);
-    await expect(page.getByTestId('home-recent')).toContainText('Above All Enterprise');
-    await expect(page.getByTestId('home-spent')).not.toContainText('S$504,018.75');
-    await expect(page.getByTestId('home-latest-data')).toBeVisible();
-    await expect(page.getByTestId('home-spent-delta')).toHaveCount(0);
-    await expect(page.getByTestId('home-spent')).not.toContainText(/vs last month/i);
-    for (const width of [1024, 1440] as const) {
-      await page.setViewportSize({ width, height: width === 1024 ? 768 : 900 });
-      await page.waitForTimeout(150);
-      await assertCenteredInMain(page, 'home-hero');
-      await assertCenteredInMain(page, 'home-cta');
-      const hero = await page.getByTestId('home-hero').boundingBox();
-      const cta = await page.getByTestId('home-cta').boundingBox();
-      expect(hero && cta).toBeTruthy();
-      expect(hero!.width, `hero should stay a readable cluster at ${width}`).toBeLessThan(cta!.width - 40);
-      if (width === 1440) {
-        expect(cta!.width).toBeGreaterThan(1000);
-        expect(cta!.width).toBeLessThanOrEqual(1048);
-      }
-      await shot(page, 'home', width, width === 1024 ? 768 : 900, true);
-    }
+    await expect(page.getByTestId('home-networth')).toBeVisible();
+    await expect(page.getByTestId('home-next')).toContainText('Know the truth');
+    await expect(page.getByTestId('home-facts')).toBeVisible();
+    await expect(page.getByTestId('place-uiseed-visa')).toContainText('enter');
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.waitForTimeout(150);
-    const spent = await page.getByTestId('home-spent').boundingBox();
-    const accounts = await page.getByTestId('home-accounts').boundingBox();
-    const recent = await page.getByTestId('home-recent').boundingBox();
-    const cta1280 = await page.getByTestId('home-cta').boundingBox();
-    expect(spent && accounts && recent && cta1280).toBeTruthy();
-    expect(Math.abs(spent!.y - accounts!.y)).toBeLessThan(48);
-    expect(accounts!.x).toBeGreaterThan(spent!.x + 80);
-    expect(cta1280!.y).toBeLessThan(spent!.y);
-    expect(recent!.y).toBeGreaterThan(spent!.y + 40);
-    expect(Math.abs(recent!.width - cta1280!.width)).toBeLessThan(24);
     await shot(page, 'home', 1280, 900, true);
     await shot(page, 'home', 375, 1400, true);
 

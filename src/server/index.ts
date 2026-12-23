@@ -10,7 +10,8 @@ import { ReconciliationService } from './services/reconciliation-service.js';
 import { OnboardingService } from './services/onboarding-service.js';
 import { ReviewService } from './services/review-service.js';
 import { seedUiFixtures } from './services/ui-seed.js';
-import { HomeService } from './services/home-service.js';
+import { CfoService } from './services/cfo-service.js';
+import { registerCfoRoutes } from './routes/cfo.js';
 import { loadConfig } from './lib/config.js';
 import { runBackgroundJob } from './lib/background-job.js';
 import { logger } from './lib/logger.js';
@@ -137,7 +138,7 @@ if (config.authMode === 'header' && config.appMode !== 'hosted') {
 }
 const authService = new AuthService(db);
 const reviewService = new ReviewService(db, pipelineService.categoriser);
-const homeService = new HomeService(db, pipelineService.categoriser.schema, (month) => budgetService.getReadyToAssign(month));
+const cfoService = new CfoService(db);
 const locationIngest = new LocationIngestService(db);
 const calendarPoll = new CalendarPollService(db);
 const triangulate = pipelineService.triangulate;
@@ -576,25 +577,7 @@ app.get('/api/review-queue', (c) => {
   return c.json({ items: queue, count: queue.length });
 });
 
-app.get('/api/home', (c) => {
-  try {
-    const asOfRaw = c.req.query('asOf');
-    const asOf = asOfRaw ? Number(asOfRaw) : Date.now();
-    const status = orderMatch.status(hh());
-    const sync = orderSyncState.list(hh());
-    return c.json({
-      ...homeService.glance(Number.isFinite(asOf) ? asOf : Date.now()),
-      orders: {
-        total: status.total,
-        unmatched: status.unmatchedInRange,
-        syncNeedsAttention: sync.filter((row) => row.state !== 'ok').map((row) => ({ shop: row.shop, state: row.state })),
-      },
-    });
-  } catch (error) {
-    logger.error('Home glance failed', { error: error instanceof Error ? error.message : String(error) });
-    return c.json({ error: error instanceof Error ? error.message : 'Home glance failed' }, 500);
-  }
-});
+registerCfoRoutes(app, cfoService);
 
 app.get('/api/review', (c) => {
   try {

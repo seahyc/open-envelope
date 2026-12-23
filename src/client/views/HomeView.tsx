@@ -1,305 +1,344 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiClientError } from '../api';
-import { formatListDate, formatSgd, formatSignedSgd } from '../format';
-import { Penny } from '../components/Penny';
-import { BracketBar } from '../components/BracketBar';
-import { PixelIcon, categoryIconName } from '../components/PixelIcon';
+import { formatDollars, formatMonth, formatShortDate } from '../format';
+import type { CfoPlace, CfoSnapshot } from '../../server/services/cfo-service';
 
-interface HomeGlance {
-  asOf: number;
-  budget: { exists: boolean; readyToAssignCents: number | null };
-  reviewCount: number;
-  spent: {
-    thisMonthCents: number;
-    lastMonthSameDayCents: number;
-    deltaCents: number;
-    hasLastMonthData: boolean;
-    categorisedCents: number;
-  };
-  latestDataAt: number | null;
-  topCategories: Array<{ label: string; spentCents: number; ratio: number }>;
-  netWorth: { cents: number; knownAccountCount: number; missingAccountCount: number };
-  accounts: Array<{
-    id: string;
-    name: string;
-    group: string;
-    balanceCents: number | null;
-    asOf: number | null;
-    needsStartingBalance: boolean;
-  }>;
-  recent: Array<{
-    id: string;
-    merchant: string;
-    categoryId: string | null;
-    categoryLabel: string | null;
-    amountCents: number;
-    timestamp: number;
-  }>;
-  orders?: {
-    total: number;
-    unmatched: number;
-    syncNeedsAttention: Array<{ shop: string; state: string }>;
-  };
-}
+const KIND_LABEL: Record<CfoPlace['kind'], string> = {
+  cash: 'Cash',
+  card: 'Card',
+  invested: 'Investments',
+  retirement: 'Retirement',
+  property: 'Property',
+  debt: 'Loan or debt',
+};
+const KIND_ORDER: Array<CfoPlace['kind']> = ['cash', 'card', 'invested', 'retirement', 'property', 'debt'];
+const CHART_H = 120;
 
 interface HomeViewProps {
-  onReview: () => void;
-  onBudget: () => void;
+  onImport: () => void;
 }
 
-export function HomeView({ onReview, onBudget }: HomeViewProps) {
-  const [glance, setGlance] = useState<HomeGlance | null>(null);
+export function HomeView({ onImport }: HomeViewProps) {
+  const [cfo, setCfo] = useState<CfoSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
   const [slow, setSlow] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const places = useRef<HTMLElement>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      setCfo(await api<CfoSnapshot>('/api/cfo'));
+    } catch (err) {
+      if (err instanceof ApiClientError && err.kind === 'session') return;
+      setError(err instanceof Error ? err.message : 'Could not load your money.');
+    }
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSlow(true), 300);
-    return () => window.clearTimeout(timer);
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      setError(null);
-      try {
-        const data = await api<HomeGlance>('/api/home');
-        if (cancelled) return;
-        setGlance(data);
-      } catch (err) {
-        if (cancelled) return;
-        if (err instanceof ApiClientError && err.kind === 'session') return;
-        setError(err instanceof Error ? err.message : 'Could not load home');
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
     void load();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    return () => window.clearTimeout(timer);
+  }, [load]);
 
   if (error) {
     return (
       <div className="error-card" role="alert" data-testid="home-error">
         ✕ {error}
         <div>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => {
-              setLoading(true);
-              setError(null);
-              setGlance(null);
-              void api<HomeGlance>('/api/home')
-                .then((data) => setGlance(data))
-                .catch((err) => {
-                  if (err instanceof ApiClientError && err.kind === 'session') return;
-                  setError(err instanceof Error ? err.message : 'Could not load home');
-                })
-                .finally(() => setLoading(false));
-            }}
-          >
-            retry
-          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => void load()}>try again</button>
         </div>
       </div>
     );
   }
+  if (!cfo) return slow ? <div className="skeleton" role="status">░░░░░░░░░░░░░░░░░░░░</div> : null;
 
-  if (loading || glance === null) {
-    return slow ? <div className="skeleton" role="status">░░░░░░░░░░░░░░░░░░░░</div> : null;
-  }
-
-  const rta = glance.budget.exists ? glance.budget.readyToAssignCents : null;
-  const reviewCount = glance.reviewCount;
-  const allClear = reviewCount === 0 && glance.budget.exists && rta === 0;
-  const funded = rta != null && rta <= 0 ? 1 : 0.61;
-  const caption = reviewCount > 0
-    ? `${reviewCount} things look odd to Penny.`
-    : !glance.budget.exists
-      ? 'Set up a budget when you are ready. Penny is waiting.'
-      : rta != null && rta > 0
-        ? `Penny is hungry. ${formatSgd(rta)} to assign.`
-        : rta != null && rta < 0
-          ? 'Penny is over-stuffed.'
-          : 'Every dollar has a job. Penny is content.';
-  const mood = reviewCount > 0
-    ? 'squinting'
-    : !glance.budget.exists
-      ? 'hungry'
-      : rta != null && rta < 0
-        ? 'stuffed'
-        : rta != null && rta > 0
-          ? 'hungry'
-          : 'fed';
-  const barTone = rta != null && rta < 0 ? 'over' : allClear ? 'rainbow' : 'fill';
-  const spentUp = glance.spent.deltaCents > 0;
-  const spentDown = glance.spent.deltaCents < 0;
-  const hasSpend = glance.spent.thisMonthCents > 0 || glance.spent.lastMonthSameDayCents > 0;
-  const showDelta = glance.spent.hasLastMonthData;
-  const latestYmd = glance.latestDataAt != null
-    ? new Date(glance.latestDataAt).toLocaleDateString('en-SG', { timeZone: 'Asia/Singapore' })
-    : null;
-  const todayYmd = new Date(glance.asOf).toLocaleDateString('en-SG', { timeZone: 'Asia/Singapore' });
-  const latestLagging = Boolean(latestYmd && latestYmd !== todayYmd);
+  const { netWorth, flow, runway, freedom, stage, action } = cfo;
+  const act = () => {
+    if (action.kind === 'add-statements') return onImport();
+    setOpen(action.placeIds[0] ?? null);
+    places.current?.scrollIntoView({ block: 'start' });
+  };
+  const basis = flow.basis.length ? spanOf(flow.basis) : null;
 
   return (
-    <div data-testid="home-shell">
-      <div className="home-glance" data-testid="home-glance">
-        <div className="hero" data-testid="home-hero">
-          {glance.budget.exists && rta != null ? (
-            <>
-              <div className="kicker">Ready to assign</div>
-              <div className={`big-number ${rta < 0 ? 'amount-over' : ''} ${allClear ? 'rainbow-digits' : ''}`}>
-                {formatSgd(rta)}
-              </div>
-              <BracketBar ratio={funded} tone={barTone} />
-            </>
-          ) : (
-            <button
-              type="button"
-              className="pill"
-              data-testid="home-budget-pill"
-              onClick={onBudget}
-            >
-              set up your budget
-            </button>
-          )}
-          <Penny mood={mood} caption={caption} />
-          <p className="penny-caption">{caption}</p>
-        </div>
-
-        {reviewCount > 0 ? (
-          <button type="button" className="todo-link" data-testid="home-cta" onClick={onReview}>
-            <span>{reviewCount} to check · about {Math.max(1, Math.round(reviewCount / 12))} min</span>
-            <span>→</span>
-          </button>
-        ) : null}
-
-        {glance.orders && (glance.orders.unmatched > 0 || glance.orders.syncNeedsAttention.length > 0) ? (
-          <p className="home-muted" data-testid="home-orders">
-            {glance.orders.unmatched > 0
-              ? `${glance.orders.unmatched} shop order${glance.orders.unmatched === 1 ? '' : 's'} not matched to a charge yet.`
-              : null}
-            {glance.orders.syncNeedsAttention.map((row) => (
-              <span key={row.shop} style={{ display: 'block' }}>
-                {row.shop} order sync: {row.state === 'reauth_needed' ? 're-auth needed' : row.state}
-              </span>
-            ))}
+    <div className="cfo" data-testid="home-shell">
+      <section className="cfo-hero" data-testid="home-networth">
+        <div className="kicker">{netWorth.complete ? 'Net worth' : 'Net worth, so far'}</div>
+        <div className="cfo-big">{netWorth.cents === null ? 'Not known yet' : formatDollars(netWorth.cents)}</div>
+        {cfo.places.length > 0 ? (
+          <p className="home-muted">
+            {netWorth.complete
+              ? `All ${cfo.places.length} places counted`
+              : `Partial: ${netWorth.countedPlaces} of ${cfo.places.length} places counted`}
+            {netWorth.oldestAsOf ? `. Oldest balance ${formatShortDate(netWorth.oldestAsOf)}` : ''}
           </p>
         ) : null}
+      </section>
 
-        <section className="card home-section" data-testid="home-spent">
-          <h2>This month so far</h2>
-          {hasSpend ? (
-            <>
-              <div className="home-spend-total">{formatSgd(glance.spent.thisMonthCents)}</div>
-              {showDelta ? (
-                <p
-                  className={`home-delta ${spentUp ? 'up' : ''} ${spentDown ? 'down' : ''}`}
-                  data-testid="home-spent-delta"
-                >
-                  {glance.spent.deltaCents === 0
-                    ? 'same as last month'
-                    : spentUp
-                      ? `up ${formatSgd(glance.spent.deltaCents)} vs last month`
-                      : `down ${formatSgd(-glance.spent.deltaCents)} vs last month`}
-                </p>
-              ) : null}
-              {latestLagging && glance.latestDataAt != null ? (
-                <p className="home-muted" data-testid="home-latest-data">
-                  latest data: {formatListDate(glance.latestDataAt)}
-                </p>
-              ) : null}
-              {glance.topCategories.length === 0 ? (
-                <p className="home-muted">No categorised spend yet.</p>
-              ) : (
-                <ul className="home-cat-list">
-                  {glance.topCategories.map((cat) => (
-                    <li key={cat.label} className="home-row">
-                      <span className="home-row-main">
-                        <PixelIcon name={categoryIconName(cat.label)} active />
-                        <span>{cat.label}</span>
-                      </span>
-                      <span className="home-row-side">
-                        <BracketBar ratio={cat.ratio} cells={8} tone="fill" />
-                        <span className="amount">{formatSgd(cat.spentCents)}</span>
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          ) : (
-            <p className="home-muted" data-testid="home-spent-empty">No spending yet this month.</p>
-          )}
-        </section>
+      <section className="cfo-next" data-testid="home-next">
+        <ol className="cfo-steps" aria-label={`Step ${stage.index + 1} of ${stage.of}: ${stage.label}`}>
+          {Array.from({ length: stage.of }, (_, i) => (
+            <li key={i} className={i < stage.index ? 'done' : i === stage.index ? 'now' : ''} />
+          ))}
+        </ol>
+        <div className="kicker">Step {stage.index + 1} of {stage.of}: {stage.label}</div>
+        <h2>{action.title}</h2>
+        <p>{action.evidence}</p>
+        {action.kind === 'add-statements' || action.kind === 'enter-balances' ? (
+          <button type="button" className="btn" onClick={act} data-testid="home-act">
+            {action.kind === 'add-statements' ? 'add statements' : 'enter balances'}
+          </button>
+        ) : null}
+      </section>
 
-        <section className="card home-section" data-testid="home-accounts">
-          <h2>Accounts</h2>
-          {glance.accounts.length === 0 ? (
-            <p className="home-muted" data-testid="home-accounts-empty">No accounts yet.</p>
-          ) : (
-            <>
-              <div className="home-networth" data-testid="home-networth">
-                <span className="kicker">Net worth</span>
-                <div className="home-spend-total">
-                  {glance.netWorth.knownAccountCount === 0
-                    ? 'needs starting balance'
-                    : formatSgd(glance.netWorth.cents)}
-                </div>
-                {glance.netWorth.missingAccountCount > 0 ? (
-                  <p className="home-muted">
-                    {glance.netWorth.missingAccountCount} account{glance.netWorth.missingAccountCount === 1 ? '' : 's'} need{glance.netWorth.missingAccountCount === 1 ? 's' : ''} a starting balance
-                  </p>
-                ) : null}
-              </div>
+      <section className="cfo-facts" data-testid="home-facts">
+        <Fact
+          label="You keep"
+          value={flow.savingsRate === null ? null : `${Math.round(flow.savingsRate * 100)}%`}
+          note={flow.savingsRate === null ? 'Needs a complete month with income' : `of income, ${basis}`}
+          warn={flow.savingsRate !== null && !flow.current ? 'Newer months incomplete' : null}
+        />
+        <Fact
+          label="Runway"
+          value={runway.months === null ? null : `${runway.months.toFixed(1)} mo`}
+          note={runway.months === null ? 'Needs cash and spending' : 'of spending held in cash'}
+          warn={runway.months !== null && !runway.complete ? 'From older or partial data' : null}
+        />
+        <Fact
+          label="Freedom"
+          value={freedom.progress === null ? null : `${Math.floor(freedom.progress * 100)}%`}
+          note={freedom.targetCents === null
+            ? 'Needs a complete month'
+            : `of ${formatDollars(freedom.targetCents)}${freedom.yearsLeft !== null ? `, about ${freedom.yearsLeft} years left` : ''}`}
+          warn={freedom.progress !== null && !freedom.complete ? 'Some places not counted' : null}
+        />
+      </section>
+
+      <MonthChart flow={flow} />
+
+      <section className="cfo-places" ref={places} data-testid="home-places">
+        <h2>Where your money is</h2>
+        {cfo.places.length === 0 ? <p className="home-muted">Nothing listed yet. Add a place, or import a statement.</p> : null}
+        {KIND_ORDER.map((kind) => {
+          const rows = cfo.places.filter((p) => p.kind === kind);
+          if (rows.length === 0) return null;
+          return (
+            <div key={kind}>
+              <h3 className="kicker">{KIND_LABEL[kind]}</h3>
               <ul className="home-account-list">
-                {glance.accounts.map((account) => (
-                  <li key={account.id} className="home-row" data-testid={`home-account-${account.id}`}>
-                    <span className="home-row-main">
-                      <span>{account.name}</span>
-                      {account.asOf != null ? (
-                        <span className="home-muted">as of {formatListDate(account.asOf)}</span>
-                      ) : null}
-                    </span>
-                    <span className="home-row-side">
-                      {account.needsStartingBalance || account.balanceCents == null ? (
-                        <span className="home-muted">needs starting balance</span>
-                      ) : (
-                        <span className="amount">
-                          {formatSgd(account.group === 'credit' ? -Math.abs(account.balanceCents) : account.balanceCents)}
-                        </span>
-                      )}
-                    </span>
-                  </li>
+                {rows.map((place) => (
+                  <PlaceRow
+                    key={place.id}
+                    place={place}
+                    open={open === place.id}
+                    onToggle={() => setOpen(open === place.id ? null : place.id)}
+                    onSaved={(next) => {
+                      setCfo(next);
+                      const after = next.action.kind === 'enter-balances' ? next.action.placeIds[0] : null;
+                      setOpen(after ?? null);
+                    }}
+                  />
                 ))}
               </ul>
-            </>
-          )}
-        </section>
+            </div>
+          );
+        })}
+        <AddPlace onAdded={(id) => { void load().then(() => setOpen(id)); }} />
+      </section>
 
-        <section className="card home-section" data-testid="home-recent">
-          <h2>Recent</h2>
-          {glance.recent.length === 0 ? (
-            <p className="home-muted" data-testid="home-recent-empty">No transactions yet.</p>
-          ) : (
-            <ul className="home-recent-list">
-              {glance.recent.map((tx) => (
-                <li key={tx.id} className="home-row">
-                  <span className="home-row-main">
-                    <PixelIcon name={categoryIconName(tx.categoryLabel)} active />
-                    <span>{tx.merchant}</span>
-                  </span>
-                  <span className="amount">{formatSignedSgd(tx.amountCents)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
+      <details className="cfo-how">
+        <summary>How these are worked out</summary>
+        <ul>
+          <li>A month counts only when every cash account and card has a statement proving it.</li>
+          <li>You keep = (income less spending) divided by income, over the last three complete months. Transfers and money invested are not spending.</li>
+          <li>Runway = cash less card balances, divided by average monthly spending.</li>
+          {freedom.assumptions.map((line) => <li key={line}>{line}</li>)}
+        </ul>
+      </details>
     </div>
+  );
+}
+
+function spanOf(months: string[]): string {
+  const first = formatMonth(months[0]!);
+  const last = formatMonth(months[months.length - 1]!);
+  return first === last ? first : `${first} to ${last}`;
+}
+
+function Fact({ label, value, note, warn }: { label: string; value: string | null; note: string; warn: string | null }) {
+  return (
+    <div className="cfo-fact">
+      <div className="kicker">{label}</div>
+      <div className="cfo-fact-value">{value ?? '—'}</div>
+      <p className="home-muted">{note}</p>
+      {warn ? <p className="cfo-warn">△ {warn}</p> : null}
+    </div>
+  );
+}
+
+function MonthChart({ flow }: { flow: CfoSnapshot['flow'] }) {
+  const months = flow.months.slice(-6);
+  const [picked, setPicked] = useState<string | null>(null);
+  if (months.length === 0) return null;
+  const shown = months.find((m) => m.month === picked) ?? months[months.length - 1]!;
+  const max = Math.max(1, ...months.flatMap((m) => [m.inCents, m.outCents]));
+  const height = (cents: number) => Math.max(cents > 0 ? 2 : 0, Math.round((cents / max) * CHART_H));
+  return (
+    <section className="cfo-months" data-testid="home-months">
+      <h2>In and out</h2>
+      <div className="cfo-legend">
+        <span><i className="in" /> In {formatDollars(shown.inCents)}</span>
+        <span><i className="out" /> Out {formatDollars(shown.outCents)}</span>
+        <span className="home-muted">{formatMonth(shown.month)}</span>
+      </div>
+      <div className="cfo-bars">
+        {months.map((m) => (
+          <button
+            key={m.month}
+            type="button"
+            className={m.month === shown.month ? 'active' : ''}
+            onClick={() => setPicked(m.month)}
+            onMouseEnter={() => setPicked(m.month)}
+            onFocus={() => setPicked(m.month)}
+            aria-label={`${formatMonth(m.month)}: in ${formatDollars(m.inCents)}, out ${formatDollars(m.outCents)}`}
+          >
+            <span className="pair" style={{ height: CHART_H }}>
+              <i className="in" style={{ height: height(m.inCents) }} />
+              <i className="out" style={{ height: height(m.outCents) }} />
+            </span>
+            <span className="tick">{formatMonth(m.month).split(' ')[0]}</span>
+          </button>
+        ))}
+      </div>
+      {flow.unsortedShare !== null && flow.unsortedShare >= 0.05 ? (
+        <p className="home-muted">{Math.round(flow.unsortedShare * 100)}% of recent spending has no category yet. It is counted as spending.</p>
+      ) : null}
+      {flow.unsortedInCents > 0 ? (
+        <p className="home-muted">{formatDollars(flow.unsortedInCents)} came in with no category. It is not counted as income.</p>
+      ) : null}
+    </section>
+  );
+}
+
+function PlaceRow({ place, open, onToggle, onSaved }: {
+  place: CfoPlace;
+  open: boolean;
+  onToggle: () => void;
+  onSaved: (next: CfoSnapshot) => void;
+}) {
+  const note = place.missingMonths.length > 0
+    ? `Missing ${spanOf(place.missingMonths)}`
+    : place.balanceCents === null
+      ? place.lastNoticeAt ? `Statement ready ${formatShortDate(place.lastNoticeAt)}` : 'No balance yet'
+      : `As of ${formatShortDate(place.asOf!)}${place.status === 'behind' ? ', getting old' : ''}`;
+  const main = (
+    <>
+      <span className="home-row-main">
+        <span>{place.name}</span>
+        <span className={place.status === 'current' ? 'home-muted' : 'cfo-warn'}>{place.status === 'current' ? '' : '△ '}{note}</span>
+      </span>
+      <span className="amount">{place.balanceCents === null ? (open ? '' : 'enter') : formatDollars(place.balanceCents)}</span>
+    </>
+  );
+  return (
+    <li data-testid={`place-${place.id}`}>
+      {place.source === 'entered'
+        ? <button type="button" className="home-row cfo-row" aria-expanded={open} onClick={onToggle}>{main}</button>
+        : <div className="home-row">{main}</div>}
+      {open && place.source === 'entered' ? <BalanceForm place={place} onSaved={onSaved} /> : null}
+    </li>
+  );
+}
+
+function BalanceForm({ place, onSaved }: { place: CfoPlace; onSaved: (next: CfoSnapshot) => void }) {
+  const today = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+  const [amount, setAmount] = useState('');
+  const [date, setDate] = useState(today);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  async function send(path: string, body?: unknown) {
+    setBusy(true);
+    setProblem(null);
+    try {
+      onSaved(await api<CfoSnapshot>(`/api/cfo/places/${place.id}/${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body ?? {}),
+      }));
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'Not saved. Try again.');
+      setBusy(false);
+    }
+  }
+
+  function save(event: FormEvent) {
+    event.preventDefault();
+    const value = Number(amount.replace(/[,\s$]/g, ''));
+    if (!amount.trim() || !Number.isFinite(value)) {
+      setProblem('Enter the balance as a number, like 1250.50');
+      return;
+    }
+    void send('balance', { balanceCents: Math.round(value * 100), asOf: Date.parse(`${date}T12:00:00+08:00`) });
+  }
+
+  return (
+    <form className="cfo-form" onSubmit={save}>
+      <label>
+        {place.kind === 'debt' ? 'Amount owed, S$' : 'Balance, S$'}
+        <input autoFocus inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+      </label>
+      <label>
+        On
+        <input type="date" value={date} max={today} required onChange={(e) => setDate(e.target.value)} />
+      </label>
+      {problem ? <p className="cfo-warn" role="alert">{problem}</p> : null}
+      <div className="cfo-form-actions">
+        <button type="submit" className="btn" disabled={busy}>save balance</button>
+        <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => void send('close')}>I don’t use this</button>
+      </div>
+    </form>
+  );
+}
+
+function AddPlace({ onAdded }: { onAdded: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState('invested');
+  const [rate, setRate] = useState('');
+  const [problem, setProblem] = useState<string | null>(null);
+  if (!open) {
+    return <button type="button" className="btn btn-secondary" onClick={() => setOpen(true)}>add a place</button>;
+  }
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setProblem(null);
+    try {
+      const { id } = await api<{ id: string }>('/api/cfo/places', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, kind, annualRatePercent: kind === 'debt' && rate ? Number(rate) : null }),
+      });
+      setOpen(false);
+      setName('');
+      onAdded(id);
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'Not saved. Try again.');
+    }
+  }
+  return (
+    <form className="cfo-form" onSubmit={(event) => void save(event)}>
+      <label>Name<input autoFocus value={name} maxLength={60} required onChange={(e) => setName(e.target.value)} /></label>
+      <label>
+        Type
+        <select value={kind} onChange={(e) => setKind(e.target.value)}>
+          {KIND_ORDER.filter((k) => k !== 'card').map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
+        </select>
+      </label>
+      {kind === 'debt' ? <label>Interest, % a year<input inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} /></label> : null}
+      {problem ? <p className="cfo-warn" role="alert">{problem}</p> : null}
+      <div className="cfo-form-actions"><button type="submit" className="btn">add place</button></div>
+    </form>
   );
 }

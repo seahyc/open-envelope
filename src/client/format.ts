@@ -14,6 +14,18 @@ export function formatSignedSgd(cents: number): string {
   return formatSgd(cents);
 }
 
+const DOLLARS = new Intl.NumberFormat('en-SG', { maximumFractionDigits: 0 });
+
+/** Whole dollars, for headline figures. */
+export function formatDollars(cents: number): string {
+  const dollars = Math.round(cents / 100);
+  return `${dollars < 0 ? '−' : ''}S$${DOLLARS.format(Math.abs(dollars))}`;
+}
+
+export function formatShortDate(timestamp: number): string {
+  return new Date(timestamp).toLocaleDateString('en-SG', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Singapore' });
+}
+
 export function formatListDate(timestamp: number): string {
   return new Date(timestamp).toLocaleDateString('en-SG', {
     weekday: 'short',

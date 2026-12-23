@@ -67,6 +67,8 @@ export const TENANT_TABLES = [
   'fitness_profile',
   'fitness_gym_calibrations',
   'fitness_plan_sessions',
+  'wealth_places',
+  'wealth_balances',
 ] as const;
 
 export type TenantTable = (typeof TENANT_TABLES)[number];

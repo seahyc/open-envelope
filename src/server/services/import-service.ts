@@ -136,7 +136,10 @@ export class ImportService {
         const hint = statementPeriod.accountHint || parsedObservations[0]?.accountHint || '';
         const accountId = this.pipelineService.resolveAccountForHint(hint, doc.hash);
         
-        if (accountId) {
+        const dated = statementPeriod.startDate > 0 && statementPeriod.endDate > 0;
+        if (!dated) errors.push('statement has no date, so its period was not recorded');
+
+        if (accountId && dated) {
           const periodId = crypto.randomBytes(8).toString('hex');
           this.db.prepare(`
             INSERT INTO statement_periods (

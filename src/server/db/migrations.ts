@@ -1074,6 +1074,36 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    // Every place money sits, including those with no statements here (an insurer, a broker, CPF, a
+    // loan), and the dated balances the owner enters for them. last_notice_at is when that place last
+    // said a statement was ready, which is the evidence that the account exists and is behind.
+    version: 26,
+    name: 'wealth_places',
+    up: `
+      CREATE TABLE IF NOT EXISTS wealth_places (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('cash', 'invested', 'retirement', 'property', 'debt')),
+        annual_rate_bps INTEGER,
+        last_notice_at INTEGER,
+        closed_at INTEGER,
+        created_at INTEGER NOT NULL,
+        UNIQUE (household_id, name)
+      );
+      CREATE TABLE IF NOT EXISTS wealth_balances (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        place_id TEXT NOT NULL,
+        as_of INTEGER NOT NULL,
+        balance_cents INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (place_id) REFERENCES wealth_places(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_wealth_balances_place ON wealth_balances(place_id, as_of);
+    `,
+  },
 ];
 
 export function runMigrations(

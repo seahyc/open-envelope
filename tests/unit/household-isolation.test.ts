@@ -4,7 +4,7 @@ import { runMigrations } from '../../src/server/db/migrations.js';
 import { DEFAULT_HOUSEHOLD_ID, runWithHousehold } from '../../src/server/lib/tenancy.js';
 import { OnboardingService } from '../../src/server/services/onboarding-service.js';
 import { BudgetService } from '../../src/server/services/budget-service.js';
-import { HomeService } from '../../src/server/services/home-service.js';
+import { CfoService } from '../../src/server/services/cfo-service.js';
 import { resolveCurrentMember } from '../../src/server/lib/member-identity.js';
 import { MerchantMemory } from '../../src/server/categoriser/memory.js';
 import { ReviewService } from '../../src/server/services/review-service.js';
@@ -94,15 +94,14 @@ describe('household query isolation', () => {
     expect(rta2).toBe(9_999_999 - 888_888);
   });
 
-  it('home glance does not list the other couple accounts or pay', () => {
-    const home = new HomeService(db, undefined, () => 0);
-    const glance = home.glance();
-    expect(glance.accounts.map((a) => a.id)).toEqual(['acc-1']);
-    expect(glance.recent.map((r) => r.id)).toEqual(['tx-1']);
+  it('the CFO snapshot does not list the other couple accounts or pay', () => {
+    const cfo = new CfoService(db);
+    cfo.savePlace({ name: 'Broker', kind: 'invested' });
+    expect(cfo.snapshot().places.map((p) => p.name)).toContain('Broker');
+    expect(cfo.snapshot().places.map((p) => p.id)).not.toContain('acc-2');
 
-    const other = runWithHousehold('hh-2', () => home.glance());
-    expect(other.accounts.map((a) => a.id)).toEqual(['acc-2']);
-    expect(other.recent.map((r) => r.id)).toEqual(['tx-2']);
+    const other = runWithHousehold('hh-2', () => cfo.snapshot());
+    expect(other.places.map((p) => p.id)).toEqual(['acc-2']);
   });
 
   it('member identity stays inside the household', () => {
