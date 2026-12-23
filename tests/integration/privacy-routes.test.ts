@@ -16,6 +16,7 @@ const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
 
 const FINANCE_READS = [
   '/api/cfo',
+  '/api/cfo/balance-suggestions',
   '/api/accounts',
   '/api/transactions',
   '/api/envelopes',

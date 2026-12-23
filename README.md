@@ -756,8 +756,12 @@ Household financial data belongs to the member with `role = 'owner'`. Another me
 
 Owner-only sharing switch: `GET /api/household/sharing` and `PUT /api/household/sharing` with `{ "memberId": "...", "kind": "finance", "level": "on" | "off" }`.
 
-Read routes refused to an unshared member: `GET /api/cfo`, `/api/accounts`, `/api/transactions`, `/api/envelopes`, `/api/budget/:month`, `/api/review`, `/api/review-queue`, `/api/pipeline/graph`, `/api/pipeline/status`, `/api/orders/status`, `/api/transfers`, `/api/reconcile/:accountId/periods`, `/api/connections/sms`.
+Read routes refused to an unshared member: `GET /api/cfo`, `/api/cfo/balance-suggestions`, `/api/accounts`, `/api/transactions`, `/api/envelopes`, `/api/budget/:month`, `/api/review`, `/api/review-queue`, `/api/pipeline/graph`, `/api/pipeline/status`, `/api/orders/status`, `/api/transfers`, `/api/reconcile/:accountId/periods`, `/api/connections/sms`.
 
 Write routes that stay owner-only even after sharing: `POST /api/cfo/places`, `/api/cfo/places/:id/balance`, `/api/cfo/places/:id/close`, `/api/accounts`, `/api/envelopes`, `/api/budget/allocate`, `/api/transactions/:id/categorize`, `/api/transactions/:id/resolve`, `/api/review/bulk`, `/api/review/undo`, `/api/review/:id/resolve`, `/api/review/:id/enrich`, `/api/review/:id/payee-note`, `/api/import`, `/api/pipeline/seed-synthetic`, `/api/process-observations/:accountId`, `/api/reconcile/:accountId/periods`, `/api/reconcile/periods/:periodId`, `/api/transfers/detect`, `/api/context/links/:id/confirm`, `/api/context/links/:id/reject`.
 
 Always owner-only: `GET /api/household/export`, `GET/PUT /api/household/sharing`, `POST /api/household/delete`, `GET /api/connections/mail-poll`.
+
+### Balance entry
+
+The home screen's "enter balances" flow opens one list of the places that need a balance. Each row asks for the number and the date; "next" saves that row immediately and moves on, and "I don't use this" closes the place while keeping its history. When a stored statement (latest closing balance for an account with the same name or alias) or a stored email (a balance line mentioning the place) has a number, the row is prefilled and marked "found, please confirm"; nothing is saved until the owner presses next.
