@@ -10,6 +10,7 @@ import {
 import type { ExtractedAlertFields, LLMProvider } from '../lib/llm-provider.js';
 import type { ObservationKind } from '../../shared/types.js';
 import type { SpecResult } from './sender-parsers/spec.js';
+import { senderKey } from './sender-parsers/mail-text.js';
 
 export const ALERT_CONFIDENCE_THRESHOLD = 0.6;
 
@@ -24,11 +25,26 @@ export interface EmailAlertResolution {
 
 const ALERT_ADAPTERS = new Set(['bank-alert', 'ocbc-alert', 'dbs-alert']);
 
+/** A bank's email with no amount and nothing spent or received (a linkage that expired) leaves nothing to sort out. */
+function aboutMoney(text: string): boolean {
+  return /(?:SGD|USD|S\$|US\$|\$)\s*\d/i.test(text) || /\b(?:used|charged|debited|credited|deducted|withdrawn|refunded|deposited)\b/i.test(text);
+}
+
 function excerpt(text: string): string {
   return text.replace(/\r\n/g, '\n').slice(0, 2000);
 }
 
-function llmFieldsToObservation(fields: ExtractedAlertFields): ParsedObservation | null {
+/**
+ * Only a bank reports what moved in the owner's accounts. Anyone else's email about money is a receipt:
+ * evidence for a bank's line, never a line of its own, and never a card or account to sort out.
+ */
+function adapterFor(hintId: string | null, emailText: string): string {
+  if (hintId) return `${hintId}-alert`;
+  const from = emailText.match(/^From:\s*(.+)$/im)?.[1] ?? '';
+  return `sender:${senderKey(from) || 'unknown'}`;
+}
+
+function llmFieldsToObservation(fields: ExtractedAlertFields, adapterName: string): ParsedObservation | null {
   if (!fields.merchant || fields.amount === undefined) return null;
   let timestamp = parseSingaporeDateTime(`${fields.date} ${fields.time || ''}`.trim());
   if (timestamp == null) {
@@ -58,7 +74,7 @@ function llmFieldsToObservation(fields: ExtractedAlertFields): ParsedObservation
     timestamp,
     merchantText: fields.merchant.trim(),
     kind,
-    adapterName: 'bank-alert',
+    adapterName,
     parseConfidence: 0.7,
     parseMethod: 'llm',
   };
@@ -74,7 +90,8 @@ export async function resolveEmailAlert(
   senderParser: ((emailText: string) => SpecResult | null) | null = null,
 ): Promise<EmailAlertResolution> {
   const extracted = extractBankAlert(emailText);
-  const patterned = extractionToObservation(extracted, extracted.hintId ? `${extracted.hintId}-alert` : 'bank-alert');
+  const adapterName = adapterFor(extracted.hintId, emailText);
+  const patterned = extractionToObservation(extracted, adapterName);
 
   if (extracted.complete && extracted.confidence >= ALERT_CONFIDENCE_THRESHOLD && patterned) {
     return {
@@ -101,7 +118,7 @@ export async function resolveEmailAlert(
 
   if (extracted.looksLikeAlert || extracted.confidence >= 0.4) {
     const llmFields = llm ? await llm.extractAlertFields(emailText) : null;
-    const fromLlm = llmFields ? llmFieldsToObservation(llmFields) : null;
+    const fromLlm = llmFields ? llmFieldsToObservation(llmFields, adapterName) : null;
     if (fromLlm) {
       return {
         observations: [fromLlm],
@@ -114,7 +131,7 @@ export async function resolveEmailAlert(
       observations: [],
       method: 'unparsed',
       confidence: extracted.confidence,
-      reviewText: excerpt(emailText),
+      reviewText: aboutMoney(emailText) || !extracted.hintId ? excerpt(emailText) : null,
     };
   }
 
@@ -136,6 +153,6 @@ export async function resolveEmailAlert(
     observations: [],
     method: 'unparsed',
     confidence: extracted.confidence,
-    reviewText: excerpt(emailText),
+    reviewText: aboutMoney(emailText) || !extracted.hintId ? excerpt(emailText) : null,
   };
 }

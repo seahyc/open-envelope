@@ -1104,6 +1104,25 @@ export const migrations: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_wealth_balances_place ON wealth_balances(place_id, as_of);
     `,
   },
+  {
+    // Every automatic correction to derived rows, with the row before and after, so a run can be undone.
+    version: 27,
+    name: 'ledger_repairs',
+    up: `
+      CREATE TABLE IF NOT EXISTS ledger_repairs (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL,
+        tbl TEXT NOT NULL,
+        row_key TEXT NOT NULL,
+        before_json TEXT,
+        after_json TEXT,
+        cause TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        undone_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_ledger_repairs_run ON ledger_repairs(run_id, seq);
+    `,
+  },
 ];
 
 export function runMigrations(

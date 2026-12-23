@@ -6,8 +6,8 @@ import { hh } from '../lib/tenancy.js';
 /**
  * The owner's money in one set of facts: what they are worth, what came in and went out, how long the
  * cash lasts, how far financial freedom is, and one next step. Every figure is computed here, from
- * statements and dated balances; none comes from a model. A figure that rests on missing or old
- * accounts says so (`complete: false`, `missing`), so no reader can take it for the whole picture.
+ * statements and dated balances; none comes from a model. A headline that would rest on
+ * missing, old or unreconciled accounts is null, and `missing` says what it waits for.
  */
 
 export const WEALTH_KINDS = ['cash', 'invested', 'retirement', 'property', 'debt'] as const;
@@ -28,6 +28,7 @@ export const ONE_OFF_INCOME_SHARE = 0.2;
 /** Paying the same payee that much in this many months makes it a regular cost, such as rent. */
 const REGULAR_MONTHS = 3;
 const FLOW_MONTHS = 3;
+const UNSORTED_IN_SHARE = 0.05;
 const BALANCE_STALE_DAYS = 62;
 /** Banks issue a month's statement by about this day of the next month. */
 const STATEMENTS_OUT_BY_DAY = 12;
@@ -59,6 +60,8 @@ export interface CfoPlace {
   status: PlaceStatus;
   /** Months (YYYY-MM) with no statement, oldest first. Only for accounts fed by statements. */
   missingMonths: string[];
+  /** Months whose statement does not add up. They are left out of every figure. */
+  unreconciledMonths: string[];
   /** Newest transaction known, which bank alerts can carry past the last statement. */
   latestTransactionAt: number | null;
   lastNoticeAt: number | null;
@@ -73,40 +76,31 @@ export interface CfoMonth {
   oneOffCents: number;
   /** Part of `outCents` from transactions with no category yet. */
   unsortedOutCents: number;
+  /** Money in with no category. Not in `inCents`. */
+  unsortedInCents: number;
 }
 
 export interface CfoAction {
-  kind: 'enter-balances' | 'add-statements' | 'cut-category' | 'build-buffer' | 'clear-debt' | 'invest-surplus' | 'review-yearly';
+  kind: 'enter-balances' | 'add-statements' | 'add-place' | 'sort-income' | 'cut-category' | 'build-buffer' | 'clear-debt' | 'invest-surplus' | 'review-yearly';
   title: string;
   evidence: string;
   placeIds: string[];
-}
-
-export interface BalanceSuggestion {
-  placeId: string;
-  /** Input-ready: positive for a debt (money owed), signed otherwise. */
-  amountCents: number;
-  asOf: number;
-  source: 'statement' | 'email';
-  label: 'found, please confirm';
-  evidence: string;
-}
-
-export interface DocumentReader {
-  retrieve(hash: string): Promise<Buffer>;
 }
 
 export interface CfoSnapshot {
   asOf: number;
   currency: 'SGD';
   netWorth: {
+    /** Null until every place has a recent balance. A total that leaves something out is not net worth. */
     cents: number | null;
     complete: boolean;
-    /** Oldest balance inside the total. */
+    /** Oldest of the known balances. */
     oldestAsOf: number | null;
     countedPlaces: number;
     missing: string[];
     behind: string[];
+    /** Large purchases with nothing listed for them, such as a home paid for but not added. */
+    unlisted: string[];
   };
   flow: {
     /** Complete months only, oldest first, at most 12. */
@@ -114,11 +108,15 @@ export interface CfoSnapshot {
     /** The averages below use the last complete months, up to three. */
     basis: string[];
     current: boolean;
+    /** True when the months are recent and no spending account is left out. The averages are null otherwise. */
+    complete: boolean;
+    /** The accounts these months are made of. */
+    accounts: string[];
     monthlyInCents: number | null;
     monthlyOutCents: number | null;
     savingsRate: number | null;
     unsortedShare: number | null;
-    /** Money in with no category; never counted as income. */
+    /** Money in with no category in the basis months; never counted as income. */
     unsortedInCents: number;
     /** One-off costs in the basis months. Not in the averages, and always shown beside them. */
     oneOffCents: number;
@@ -141,8 +139,8 @@ export interface CfoSnapshot {
   places: CfoPlace[];
 }
 
-interface PeriodRow { start_date: number; end_date: number; opening_balance_cents: number; closing_balance_cents: number }
-interface Coverage { from: number; to: number; missingMonths: string[]; latest: PeriodRow | null; startsAtZero: boolean }
+interface PeriodRow { start_date: number; end_date: number; opening_balance_cents: number; closing_balance_cents: number; status: string }
+interface Coverage { from: number; to: number; missingMonths: string[]; unreconciledMonths: string[]; latest: PeriodRow | null; startsAtZero: boolean }
 
 export function monthOf(ts: number): string {
   return new Date(ts + SGT_MS).toISOString().slice(0, 7);
@@ -190,7 +188,9 @@ export function flowKind(category: string | null, amountCents: number, merchant:
   if (Math.abs(amountCents) >= CAPITAL_MIN_CENTS) return 'moved';
   if (category) {
     if (['transfer', 'xfer', 'assets', 'liabilities'].some((root) => under(category, root))) return 'moved';
-    if (under(category, 'income') || under(category, 'inc')) return 'in';
+    // Money into investments is still the owner's. Costs an employer pays back, and the paying back, are not theirs.
+    if (/(?:^|\.)(?:investment-transfers|claimable-expenses|claims-reimbursement|repayments)(?:\.|$)/.test(category)) return 'moved';
+    if (under(category, 'income') || under(category, 'inc')) return amountCents > 0 ? 'in' : 'unsorted-out';
     return 'out'; // a refund is a positive amount in a spending category and lowers it
   }
   if (amountCents < 0) return 'unsorted-out';
@@ -199,57 +199,8 @@ export function flowKind(category: string | null, amountCents: number, merchant:
   return isCard ? 'moved' : 'unsorted-in';
 }
 
-function normalizedName(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-}
-
-function placeMatchesAccount(placeName: string, accountName: string, aliasesJson: string | null): boolean {
-  const place = normalizedName(placeName);
-  if (!place) return false;
-  let aliases: string[] = [];
-  try {
-    const parsed = JSON.parse(aliasesJson || '[]') as unknown;
-    if (Array.isArray(parsed)) aliases = parsed.filter((v): v is string => typeof v === 'string');
-  } catch {
-    aliases = [];
-  }
-  return [accountName, ...aliases].some((candidate) => {
-    const account = normalizedName(candidate);
-    return account.length > 0 && (account === place || account.includes(place) || place.includes(account));
-  });
-}
-
-const EMAIL_BALANCE_PATTERNS = [
-  /(?:total|closing|statement|portfolio|account|net)\s+(?:balance|value|assets|asset value)\b[^.\n]{0,50}?(?:S\$|SGD|USD|HKD|A\$|US\$|\$|€|£)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
-  /(?:balance|amount due|outstanding|portfolio value|account value|total assets|net asset value)\b[^.\n]{0,50}?(?:S\$|SGD|USD|HKD|A\$|US\$|\$|€|£)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
-  /(?:S\$|SGD|USD|HKD|A\$|US\$|\$|€|£)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)[^\n]{0,25}?(?:balance|amount due|outstanding|portfolio value|total value|total assets|net asset value)\b/i,
-];
-
-export function balanceFromStoredEmail(text: string): number | null {
-  for (const pattern of EMAIL_BALANCE_PATTERNS) {
-    const match = text.match(pattern);
-    if (!match) continue;
-    const raw = match[1]!;
-    if (!raw.includes('.') && raw.replace(/[^0-9]/g, '').length < 3) continue;
-    const value = Number(raw.replace(/,/g, ''));
-    if (!Number.isFinite(value) || value <= 0) continue;
-    const cents = Math.round(value * 100);
-    if (cents > 0 && cents <= 1e14) return cents;
-  }
-  return null;
-}
-
-function emailDate(text: string, fallback: number): number {
-  const match = text.match(/^Date:\s*(.+)$/im);
-  if (match) {
-    const parsed = Date.parse(match[1]!.trim());
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return fallback;
-}
-
 export class CfoService {
-  constructor(private db: Database.Database, private now: () => number = Date.now, private documents?: DocumentReader) {}
+  constructor(private db: Database.Database, private now: () => number = Date.now) {}
 
   snapshot(household = hh()): CfoSnapshot {
     const now = this.now();
@@ -263,21 +214,22 @@ export class CfoService {
     const behind = places.filter((p) => p.balanceCents !== null && p.status === 'behind');
     const total = (kinds: Array<CfoPlace['kind']>) =>
       known.filter((p) => kinds.includes(p.kind)).reduce((sum, p) => sum + p.balanceCents!, 0);
-    const complete = places.length > 0 && missing.length === 0 && behind.length === 0;
+    const unlisted = places.some((p) => p.kind === 'property') ? [] : this.unlistedPurchases(household);
+    const complete = places.length > 0 && missing.length === 0 && behind.length === 0 && unlisted.length === 0;
 
     const flow = this.flow(household, ledger, expected, entered.filter((row) => row.place.kind === 'cash').map((row) => row.place.name));
     const cashPlaces = places.filter((p) => p.kind === 'cash' || p.kind === 'card');
-    const cashCents = cashPlaces.some((p) => p.balanceCents !== null) ? total(['cash', 'card']) : null;
+    const cashCents = cashPlaces.length > 0 && cashPlaces.every((p) => p.status === 'current') ? total(['cash', 'card']) : null;
     const spend = flow.monthlyOutCents !== null && flow.monthlyOutCents > 0 ? flow.monthlyOutCents : null;
     const runwayMonths = cashCents !== null && spend ? Math.max(0, cashCents / spend) : null;
 
-    const fundsCents = known.length > 0 ? total(['cash', 'card', 'invested', 'debt']) : null;
+    const fundsCents = complete ? total(['cash', 'card', 'invested', 'debt']) : null;
     const targetCents = spend ? Math.round((spend * 12) / WITHDRAWAL_RATE) : null;
     const progress = targetCents && fundsCents !== null ? Math.max(0, fundsCents / targetCents) : null;
     const saved = flow.monthlyInCents !== null && flow.monthlyOutCents !== null ? flow.monthlyInCents - flow.monthlyOutCents : null;
 
     const facts = {
-      now, expected, places, missing, behind, flow, runwayMonths, cashCents, spend, progress, saved,
+      now, expected, places, missing, behind, unlisted, flow, runwayMonths, cashCents, spend, progress, saved,
       debts: entered.filter((row) => row.place.kind === 'debt' && (row.place.balanceCents ?? 0) < 0),
     };
     const { stage, action } = this.nextStep(facts);
@@ -287,28 +239,29 @@ export class CfoService {
       asOf: now,
       currency: 'SGD',
       netWorth: {
-        cents: known.length > 0 ? known.reduce((sum, p) => sum + p.balanceCents!, 0) : null,
+        cents: complete ? known.reduce((sum, p) => sum + p.balanceCents!, 0) : null,
         complete,
         oldestAsOf: known.length > 0 ? Math.min(...known.map((p) => p.asOf!)) : null,
         countedPlaces: known.length,
         missing: missing.map((p) => p.name),
         behind: behind.map((p) => p.name),
+        unlisted,
       },
       flow,
       runway: {
         months: runwayMonths,
         cashCents,
-        complete: flow.current && cashPlaces.every((p) => p.status === 'current'),
+        complete: runwayMonths !== null,
       },
       freedom: {
         targetCents,
         fundsCents,
         progress,
         // An estimate from a partial picture would only mislead, so there is none.
-        yearsLeft: complete && flow.current && targetCents && fundsCents !== null && saved !== null
+        yearsLeft: complete && targetCents && fundsCents !== null && saved !== null
           ? yearsToTarget(fundsCents, saved * 12, targetCents)
           : null,
-        complete: complete && flow.current,
+        complete: complete && flow.complete,
         assumptions: [
           'Freedom number = 25 times a year of everyday spending, which is a 4% yearly withdrawal.',
           'It counts cash and investments, less cards and loans. Property, CPF and SRS are left out because they are locked or lived in.',
@@ -353,91 +306,6 @@ export class CfoService {
       .run(this.now(), placeId, household).changes > 0;
   }
 
-  /**
-   * A possible balance for each entered place that needs one, found in statements or emails already
-   * stored in the app. Never saved: the owner confirms it before it becomes a balance.
-   */
-  async balanceSuggestions(household = hh()): Promise<BalanceSuggestion[]> {
-    const now = this.now();
-    const targetRows = this.db.prepare(`
-      SELECT p.id, p.name, p.kind, b.balance_cents, b.as_of
-      FROM wealth_places p
-      LEFT JOIN wealth_balances b ON b.id = (
-        SELECT id FROM wealth_balances WHERE place_id = p.id ORDER BY as_of DESC, created_at DESC LIMIT 1
-      )
-      WHERE p.household_id = ? AND p.closed_at IS NULL ORDER BY p.name
-    `).all(household) as Array<{ id: string; name: string; kind: WealthKind; balance_cents: number | null; as_of: number | null }>;
-    const targets = targetRows.filter((row) => row.balance_cents === null
-      || row.as_of === null
-      || now - row.as_of > BALANCE_STALE_DAYS * DAY_MS);
-    if (targets.length === 0) return [];
-    const found = new Map<string, BalanceSuggestion>();
-
-    const statementRows = this.db.prepare(`
-      SELECT a.name, a.aliases, p.closing_balance_cents, p.end_date
-      FROM accounts a JOIN statement_periods p ON p.account_id = a.id
-      WHERE a.household_id = ? AND p.start_date > 0 AND p.end_date > 0
-        AND p.end_date = (
-          SELECT MAX(p2.end_date) FROM statement_periods p2
-          WHERE p2.account_id = a.id AND p2.start_date > 0 AND p2.end_date > 0
-        )
-      ORDER BY p.end_date DESC
-    `).all(household) as Array<{ name: string; aliases: string | null; closing_balance_cents: number; end_date: number }>;
-    for (const place of targets) {
-      const match = statementRows.find((row) => placeMatchesAccount(place.name, row.name, row.aliases));
-      if (!match) continue;
-      const amountCents = place.kind === 'debt' ? Math.abs(match.closing_balance_cents) : match.closing_balance_cents;
-      found.set(place.id, {
-        placeId: place.id,
-        amountCents,
-        asOf: match.end_date,
-        source: 'statement',
-        label: 'found, please confirm',
-        evidence: `Found in a stored statement dated ${dayName(match.end_date)}.`,
-      });
-    }
-
-    if (this.documents) {
-      const documents = this.db.prepare(`
-        SELECT hash, uploaded_at FROM raw_documents
-        WHERE household_id = ?
-          AND (filename LIKE 'email_%' OR mime_type LIKE '%rfc822%' OR filename LIKE '%.eml')
-          AND COALESCE(size_bytes, 0) BETWEEN 1 AND 1000000
-        ORDER BY uploaded_at DESC LIMIT 120
-      `).all(household) as Array<{ hash: string; uploaded_at: number }>;
-      const remaining = new Map(targets.map((place) => [place.id, place]));
-      for (const doc of documents) {
-        if (remaining.size === 0) break;
-        let text: string;
-        try {
-          const content = await this.documents.retrieve(doc.hash);
-          if (content.includes(0)) continue;
-          text = content.toString('utf8');
-        } catch {
-          continue;
-        }
-        const lower = text.toLowerCase();
-        for (const place of [...remaining.values()]) {
-          if (!lower.includes(place.name.toLowerCase())) continue;
-          const cents = balanceFromStoredEmail(text);
-          if (cents === null) continue;
-          const suggestion: BalanceSuggestion = {
-            placeId: place.id,
-            amountCents: place.kind === 'debt' ? Math.abs(cents) : cents,
-            asOf: emailDate(text, doc.uploaded_at),
-            source: 'email',
-            label: 'found, please confirm',
-            evidence: `Found in a stored email dated ${dayName(emailDate(text, doc.uploaded_at))}.`,
-          };
-          const existing = found.get(place.id);
-          if (!existing || suggestion.asOf > existing.asOf) found.set(place.id, suggestion);
-          remaining.delete(place.id);
-        }
-      }
-    }
-    return targets.map((place) => found.get(place.id)).filter((row): row is BalanceSuggestion => Boolean(row));
-  }
-
   // ---- facts ------------------------------------------------------------------------------------
 
   private latestExpectedMonth(now: number): string {
@@ -461,10 +329,12 @@ export class CfoService {
           source: 'statements',
           name: account.name,
           kind: isCard ? 'card' : account.account_group === 'tracking' ? 'retirement' : 'cash',
-          balanceCents: closing === null ? null : isCard ? -Math.abs(closing) : closing,
+          // Card statements are stored signed: owed is negative, and a card in credit is money the owner has.
+          balanceCents: closing,
           asOf: coverage.latest?.end_date ?? null,
-          status: closing === null ? 'no-data' : coverage.missingMonths.length > 0 ? 'behind' : 'current',
+          status: closing === null ? 'no-data' : coverage.missingMonths.length + coverage.unreconciledMonths.length > 0 ? 'behind' : 'current',
           missingMonths: coverage.missingMonths,
+          unreconciledMonths: coverage.unreconciledMonths,
           latestTransactionAt: newest.t,
           lastNoticeAt: null,
         },
@@ -478,20 +348,21 @@ export class CfoService {
    * not, the months from that closing to that opening are missing.
    */
   private coverage(accountId: string, isCard: boolean, expected: string): Coverage {
-    const periods = this.db.prepare(`
-      SELECT start_date, end_date, opening_balance_cents, closing_balance_cents FROM statement_periods
+    const all = this.db.prepare(`
+      SELECT start_date, end_date, opening_balance_cents, closing_balance_cents, status FROM statement_periods
       WHERE account_id = ? AND start_date > 0 AND end_date > 0 ORDER BY end_date, start_date
     `).all(accountId) as PeriodRow[];
+    const periods = all.filter((period) => period.status === 'balanced');
+    const unreconciled = [...new Set(all.filter((period) => period.status !== 'balanced')
+      .map((period) => monthOf(isCard ? period.end_date : period.end_date - EDGE_MS)))].sort();
     const first = periods[0];
     const latest = periods[periods.length - 1];
-    if (!first || !latest) return { from: Infinity, to: -Infinity, missingMonths: [], latest: null, startsAtZero: false };
+    if (!first || !latest) return { from: Infinity, to: -Infinity, missingMonths: [], unreconciledMonths: unreconciled, latest: null, startsAtZero: false };
     const missing = new Set<string>();
     for (let i = 1; i < periods.length; i++) {
       const before = periods[i - 1]!;
       const after = periods[i]!;
-      const chained = isCard
-        ? Math.abs(before.closing_balance_cents) === Math.abs(after.opening_balance_cents)
-        : before.closing_balance_cents === after.opening_balance_cents;
+      const chained = before.closing_balance_cents === after.opening_balance_cents;
       if (chained || after.start_date <= before.end_date + DAY_MS) continue;
       for (const month of monthsBetween(monthOf(before.end_date + EDGE_MS), monthOf(after.start_date - EDGE_MS))) missing.add(month);
     }
@@ -499,9 +370,11 @@ export class CfoService {
     const lastMonth = isCard ? monthOf(latest.end_date) : addMonths(monthOf(latest.end_date + EDGE_MS), -1);
     for (const month of monthsBetween(addMonths(lastMonth, 1), expected)) missing.add(month);
     return {
-      from: monthStart(monthOf(first.start_date)),
+      // A first statement that starts mid-month says nothing about the days before it.
+      from: monthStart(addMonths(monthOf(first.start_date - EDGE_MS), 1)),
       to: latest.end_date,
-      missingMonths: [...missing].sort(),
+      missingMonths: [...missing].filter((month) => !unreconciled.includes(month)).sort(),
+      unreconciledMonths: unreconciled,
       latest,
       startsAtZero: first.opening_balance_cents === 0,
     };
@@ -527,10 +400,25 @@ export class CfoService {
         asOf: row.as_of,
         status: row.balance_cents === null ? 'no-data' : now - row.as_of! > BALANCE_STALE_DAYS * DAY_MS ? 'behind' : 'current',
         missingMonths: [],
+        unreconciledMonths: [],
         latestTransactionAt: null,
         lastNoticeAt: row.last_notice_at || null,
       },
     }));
+  }
+
+  /** Money paid out in one piece that is too large to be spending, with no matching deposit in another account. */
+  private unlistedPurchases(household: string): string[] {
+    const rows = this.db.prepare(`
+      SELECT t.timestamp FROM transactions t
+      WHERE t.household_id = ? AND t.amount_cents <= ? AND t.linked_transaction_id IS NULL AND t.state != 'pending'
+        AND NOT EXISTS (
+          SELECT 1 FROM transactions o WHERE o.household_id = t.household_id AND o.account_id != t.account_id
+            AND o.amount_cents = -t.amount_cents AND ABS(o.timestamp - t.timestamp) <= ?
+        )
+      ORDER BY t.timestamp
+    `).all(household, -CAPITAL_MIN_CENTS, 5 * DAY_MS) as Array<{ timestamp: number }>;
+    return rows.map((row) => `what you bought with the large payment on ${dayName(row.timestamp)}`);
   }
 
   /** Months in which every cash and card account is proved complete, and what moved in them. */
@@ -538,7 +426,6 @@ export class CfoService {
     const spending = ledger.filter((row) => row.place.kind === 'cash' || row.place.kind === 'card');
     const covered = spending.filter((row) => row.coverage.latest);
     const months: CfoMonth[] = [];
-    let unsortedInCents = 0;
     const spent: Array<{ row: CfoMonth; cents: number; payee: string; category: string | null }> = [];
     if (covered.length > 0 && covered.length === spending.length) {
       // An account that opens on zero began then; any other has history we have not seen.
@@ -547,23 +434,22 @@ export class CfoService {
       const cardIds = new Set(spending.filter((r) => r.place.kind === 'card').map((r) => r.place.id));
       for (const month of monthsBetween(from, expected).slice(-36)) {
         const end = monthStart(addMonths(month, 1));
-        // A card closes mid-month; bank alerts running past the month end cover the days after that.
+        // A card closes mid-month, so its next statement is what completes the month. Alerts are not proof.
         const proved = covered.every(({ place, coverage }) => !place.missingMonths.includes(month)
-          && (coverage.to >= end - EDGE_MS
-            || (place.kind === 'card' && coverage.to >= monthStart(month) && (place.latestTransactionAt ?? 0) >= end)));
+          && !place.unreconciledMonths.includes(month) && coverage.to >= end - EDGE_MS);
         if (!proved) continue;
         const rows = this.db.prepare(`
           SELECT account_id, amount_cents, category, merchant_text FROM transactions
           WHERE household_id = ? AND timestamp >= ? AND timestamp < ? AND linked_transaction_id IS NULL
             AND account_id IN (${spending.map(() => '?').join(',')})
         `).all(household, monthStart(month), end, ...spending.map((r) => r.place.id)) as Array<{ account_id: string; amount_cents: number; category: string | null; merchant_text: string }>;
-        const row: CfoMonth = { month, inCents: 0, outCents: 0, oneOffCents: 0, unsortedOutCents: 0 };
+        const row: CfoMonth = { month, inCents: 0, outCents: 0, oneOffCents: 0, unsortedOutCents: 0, unsortedInCents: 0 };
         for (const tx of rows) {
           const kind = flowKind(tx.category, tx.amount_cents, tx.merchant_text, cardIds.has(tx.account_id));
           if (kind === 'in') row.inCents += tx.amount_cents;
           else if (kind === 'out' || kind === 'unsorted-out') {
             spent.push({ row, cents: -tx.amount_cents, payee: normalizeMerchantKey(tx.merchant_text) || tx.merchant_text, category: tx.category });
-          } else if (kind === 'unsorted-in') unsortedInCents += tx.amount_cents;
+          } else if (kind === 'unsorted-in') row.unsortedInCents += tx.amount_cents;
         }
         months.push(row);
       }
@@ -591,19 +477,25 @@ export class CfoService {
     const top = [...byCategory].sort((x, y) => y[1] - x[1])[0];
     const totalIn = sum((m) => m.inCents);
     const totalOut = sum((m) => m.outCents);
+    const unsortedInCents = sum((m) => m.unsortedInCents);
+    // One month of slack: a card's next statement is what completes the month before it.
+    const current = basis.length > 0 && basis[basis.length - 1]!.month >= addMonths(expected, -1);
+    // Income that is not sorted could be anything from pay to a loan, so more than a little of it blocks the averages.
+    const complete = current && leavesOut.length === 0 && unsortedInCents <= totalIn * UNSORTED_IN_SHARE;
     return {
       months: months.slice(-12),
       basis: basis.map((m) => m.month),
-      // One month of slack: a card's next statement is what completes the month before it.
-      current: basis.length > 0 && basis[basis.length - 1]!.month >= addMonths(expected, -1),
-      monthlyInCents: basis.length ? Math.round(totalIn / basis.length) : null,
-      monthlyOutCents: basis.length ? Math.round(totalOut / basis.length) : null,
-      savingsRate: basis.length && totalIn > 0 ? (totalIn - totalOut) / totalIn : null,
+      current,
+      complete,
+      accounts: covered.map((row) => row.place.name),
+      monthlyInCents: complete ? Math.round(totalIn / basis.length) : null,
+      monthlyOutCents: complete ? Math.round(totalOut / basis.length) : null,
+      savingsRate: complete && totalIn > 0 ? (totalIn - totalOut) / totalIn : null,
       unsortedShare: basis.length && totalOut > 0 ? sum((m) => m.unsortedOutCents) / totalOut : null,
       unsortedInCents,
       oneOffCents: sum((m) => m.oneOffCents),
       leavesOut,
-      largestCategory: top && top[1] > 0 && totalOut > 0
+      largestCategory: complete && top && top[1] > 0 && totalOut > 0
         ? { label: top[0].split('.').pop()!.replace(/-/g, ' '), share: top[1] / totalOut }
         : null,
     };
@@ -612,7 +504,7 @@ export class CfoService {
   // ---- the one next step ------------------------------------------------------------------------
 
   private nextStep(f: {
-    now: number; expected: string; places: CfoPlace[]; missing: CfoPlace[]; behind: CfoPlace[];
+    now: number; expected: string; places: CfoPlace[]; missing: CfoPlace[]; behind: CfoPlace[]; unlisted: string[];
     flow: CfoSnapshot['flow']; runwayMonths: number | null; cashCents: number | null; spend: number | null;
     progress: number | null; saved: number | null; debts: Array<{ place: CfoPlace; rateBps: number | null }>;
   }): { stage: StageId; action: CfoAction } {
@@ -634,7 +526,7 @@ export class CfoService {
     }
     const short = f.places.filter((p) => p.source === 'statements' && p.status !== 'current');
     if (short.length > 0) {
-      const months = [...new Set(short.flatMap((p) => p.missingMonths))].sort();
+      const months = [...new Set(short.flatMap((p) => [...p.missingMonths, ...p.unreconciledMonths]))].sort();
       return {
         stage: 'truth',
         action: {
@@ -644,6 +536,28 @@ export class CfoService {
             ? `Income and spending are complete only up to ${monthName(f.flow.basis[f.flow.basis.length - 1]!)}.`
             : 'No month is complete yet, so income and spending cannot be worked out.'}`,
           placeIds: short.map((p) => p.id),
+        },
+      };
+    }
+    if (f.unlisted.length > 0) {
+      return {
+        stage: 'truth',
+        action: {
+          kind: 'add-place',
+          title: `Add ${f.unlisted[0]}`,
+          evidence: 'If it is a home, add it as property and add any loan as debt. Net worth stays hidden until it is listed.',
+          placeIds: [],
+        },
+      };
+    }
+    if (!f.flow.complete) {
+      return {
+        stage: 'truth',
+        action: {
+          kind: 'sort-income',
+          title: f.flow.leavesOut.length > 0 ? `Add statements for ${listNames(f.flow.leavesOut)}` : 'Say what your unsorted deposits are',
+          evidence: 'Your savings rate, runway and freedom number wait for this, because a figure from part of the picture would be wrong.',
+          placeIds: [],
         },
       };
     }

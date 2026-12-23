@@ -14,8 +14,8 @@
  *
  * Output never contains amounts: counts, sender keys and field names only.
  */
-import { existsSync, readFileSync, writeFileSync } from 'fs';
-import { parse as parseYaml } from 'yaml';
+import { readFileSync, writeFileSync } from 'fs';
+import { loadAccountMappings } from '../server/lib/account-mappings.js';
 import { openConfiguredDatabase } from './open-db.js';
 import { LocalDocumentStore } from '../server/storage/document-store.js';
 import { PipelineService } from '../server/services/pipeline-service.js';
@@ -61,13 +61,6 @@ async function draftAll(groups: Array<[string, ExportedSample[]]>): Promise<Draf
   });
 }
 
-function loadAccountMappings(): never[] {
-  const path = process.env.ACCOUNTS_CONFIG || 'accounts.yaml';
-  if (!existsSync(path)) return [];
-  const parsed = parseYaml(readFileSync(path, 'utf-8')) as { accounts?: never[] };
-  return parsed?.accounts || [];
-}
-
 async function main(): Promise<void> {
   if (command === 'draft-file') {
     const [samplesPath, outPath] = [args[1], args[2]];
@@ -87,7 +80,7 @@ async function main(): Promise<void> {
   const db = openConfiguredDatabase();
   const store = new LocalDocumentStore(process.env.OBJECT_STORAGE_LOCAL_PATH || './data/documents');
   const service = new SenderParserService(db, async (hash) => store.retrieve(hash).catch(() => null));
-  const households = (db.prepare(`SELECT DISTINCT household_id FROM review_queue WHERE reason = 'unparsed_alert'`).all() as Array<{ household_id: string }>)
+  const households = (db.prepare(`SELECT DISTINCT household_id FROM review_queue WHERE reason IN ('unparsed_alert', 'unparsed_receipt')`).all() as Array<{ household_id: string }>)
     .map((r) => r.household_id);
   if (households.length === 0) households.push('hh-1');
 

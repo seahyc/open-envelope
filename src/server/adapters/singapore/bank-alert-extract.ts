@@ -1,4 +1,5 @@
 import type { ObservationKind } from '../../../shared/types.js';
+import { mailText } from '../../services/sender-parsers/mail-text.js';
 import { BANK_ALERT_HINTS, type BankAlertHint } from '../../config/bank-alert-hints.js';
 
 export type AlertParseMethod = 'patterns' | 'patterns+hint';
@@ -37,8 +38,14 @@ const MONTHS: Record<string, number> = {
 const CURRENCY = 'SGD|USD|EUR|GBP|AUD|MYR|JPY|CNY|HKD|THB|INR|NZD|CHF|CAD';
 const DEBIT_WORDS = /\b(charged|debited|debit|spent|paid|sent|purchase|purchased|used|withdrawn|deducted|payment made)\b/i;
 const CREDIT_WORDS = /\b(refunded|refund|credited|received|reversed|cashback|payment received)\b/i;
+/** 'A deposit was made in your account', which holds none of the words above. */
+const DEPOSIT_ALERT = /\b(?:deposit (?:was|has been) made (?:in|into|to) your account|money (?:was|has been) deposited)\b/i;
+/** The owner's own instruction to send money. 'We have received your request' is not money received. */
+const OUTGOING_REQUEST = /\b(?:received your request to make the following transfer|as you (?:instructed|requested), we have (?:made|sent))\b/i;
 const ALERT_WORDS = /\b(transaction alert|card transaction|transaction notification|card ending|account ending|paynow|paylah|nets|charged|debited|refunded|credited)\b/i;
 const STATEMENT_WORDS = /opening balance|closing balance|statement period|statement of account|total withdrawals|total deposits/i;
+const ALERT_MAX_LAG_MS = 14 * 86_400_000;
+const ALERT_MAX_LEAD_MS = 2 * 86_400_000;
 const BALANCE_NEAR = /balance|available credit|credit limit|outstanding|remaining/i;
 
 export function singaporeWallTimeToUtcMs(
@@ -68,7 +75,13 @@ function extractBody(text: string): string {
   return parts.slice(1).join('\n\n');
 }
 
-function senderDomain(from: string): string {
+/** Bank emails are encoded HTML tables. Patterns are written for what a person reads, so decode first. */
+function readableBody(raw: string): string {
+  const encoded = /^content-transfer-encoding:\s*(?:quoted-printable|base64)/im.test(raw);
+  return encoded || /<(?:html|body|table|div|td)\b/i.test(raw) ? mailText(raw).body : extractBody(raw);
+}
+
+export function senderDomain(from: string): string {
   const match = from.match(/@([A-Za-z0-9.-]+)/);
   return (match?.[1] || '').toLowerCase().replace(/[>]$/, '');
 }
@@ -119,9 +132,10 @@ function parseClock(raw: string): { hour: number; minute: number; second: number
 }
 
 function findTimeNear(text: string, around?: number): { hour: number; minute: number; second: number } | null {
-  const window = around == null
+  const window = (around == null
     ? text
-    : text.slice(Math.max(0, around - 80), around + 80);
+    : text.slice(Math.max(0, around - 80), around + 80))
+    .replace(/\b(\d{1,2})\.(\d{2})(?=\s*[ap]m\b)/gi, '$1:$2');
   const labeled = window.match(/\bTime:\s*(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?)/i);
   if (labeled) return parseClock(labeled[1]!);
   const atTime = window.match(/\bat\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?)/i);
@@ -219,6 +233,10 @@ function extractAmount(text: string): { cents: number; currency: string; index: 
 
 function extractLast4(text: string): { hint: string; found: boolean } {
   if (/\bpaylah\b/i.test(text)) return { hint: 'paylah', found: true };
+  // The bank names the owner's own account in brackets: "360 Account (-123456)". This comes before any
+  // other bracketed or masked number, which can be the payee's account or mobile number.
+  const own = text.match(/(?:from your (?:joint )?account\s*:?[^(\n:]{0,60}|account that money was deposited in\s*:?[^(\n]{0,60})\(\s*-(\d{4,12})\s*\)/i);
+  if (own?.[1]) return { hint: `acct-${own[1]}`, found: true };
   const cardParen = text.match(/card\s*\(\s*-?(\d{4})\s*\)/i) || text.match(/\(\s*-(\d{4})\s*\)/);
   if (cardParen?.[1]) return { hint: `card-${cardParen[1]}`, found: true };
   // A card's last four are digits (or a mask like "xxxx"), and "ending" is a whole word:
@@ -232,7 +250,8 @@ function extractLast4(text: string): { hint: string; found: boolean } {
   if (accountEnding?.[1]) return { hint: `acct-${accountEnding[1]}`, found: true };
   const ending = text.match(/\bending(?:\s+in)?\s+(\d{4})\b/i);
   if (ending?.[1]) return { hint: `card-${ending[1]}`, found: true };
-  const stars = text.match(/(?:\*|x|•){4,}\s?(\d{4})\b/i);
+  // "+******1234" is a payee's mobile number, not a card.
+  const stars = text.match(/(?<![+*x•])(?:\*|x|•){4,}\s?(\d{4})\b/i);
   if (stars?.[1]) return { hint: `card-${stars[1]}`, found: true };
   return { hint: 'unknown', found: false };
 }
@@ -241,7 +260,38 @@ function cleanMerchant(raw: string): string {
   return raw.replace(/\s+/g, ' ').replace(/[.,;:]+$/, '').trim();
 }
 
+/** Lines a bank writes in a fixed shape. The value ends where the next label starts, since a decoded
+ * HTML email can be one long line. */
+const NEXT_LABEL = String.raw`(?=\s*(?:\(-?\w+\)|\s(?:using\s|at\s+[A-Z]|SGD\s|NETS\b|Reference|Date|Time|Mode of|Description|For assistance|If you|To view|You can|Please|Thank you)|[\r\n]|$))`;
+const PAYEE_SHAPES = [
+  new RegExp(String.raw`PayNow transfer has been made to\s+([^\n]{1,80}?)\s+using\b`, 'i'),
+  new RegExp(String.raw`we have sent money to\s+([^\n]{1,80}?)\s+using\b`, 'i'),
+  new RegExp(String.raw`(?:^|\s)To account\s*:\s*([^\n]{1,80}?)${NEXT_LABEL}`, 'i'),
+  new RegExp(String.raw`(?:^|\s)To\s*:\s*([^\n]{1,80}?)${NEXT_LABEL}`),
+  new RegExp(String.raw`Account that money was deposited in[^\n]*?(?:\n\s*|\s)Reference\s*:\s*([^\n]{1,80}?)${NEXT_LABEL}`, 'i'),
+];
+/** "charged ... to your card (-1234) at SMP_COFFEE* (TOWN) SI. Did not make this". Card merchants hold
+ * slashes, brackets, underscores and dots, so the name ends at a full stop before a new sentence. */
+const CARD_MERCHANT = /\bto your card\s*\([^)]*\)\s+at\s+(.{2,80}?)\.?\s*(?=\.\s|\bDid not make\b|[\r\n]|$)/i;
+
+function shapedMerchant(body: string): string {
+  const card = body.match(CARD_MERCHANT);
+  if (card?.[1]) return cleanMerchant(card[1]);
+  for (const shape of PAYEE_SHAPES) {
+    const match = body.match(shape);
+    if (match?.[1] && !/^(?:SGD\b|For assistance|Mode of)/i.test(match[1])) return cleanMerchant(match[1]).replace(/^from\s+/i, '');
+  }
+  return '';
+}
+
+/** The bank's own name in its own email is never who was paid. */
+function isBankName(value: string): boolean {
+  return /^(?:ocbc|dbs|posb|uob|paylah!?|citi(?:bank)?|hsbc|maybank)(?:\s+(?:bank|app|website|digital|online))*$/i.test(value.trim());
+}
+
 function extractMerchant(text: string, body: string): string {
+  const shaped = shapedMerchant(body) || (DEPOSIT_ALERT.test(body) ? 'DEPOSIT, NO REFERENCE GIVEN' : '');
+  if (shaped && !isBankName(shaped)) return shaped;
   const payNow = text.match(/PayNow to:\s*([^\n]+)/i) || text.match(/via PayNow to\s+([^.]+)/i);
   if (payNow?.[1]) return cleanMerchant(payNow[1]);
 
@@ -253,7 +303,7 @@ function extractMerchant(text: string, body: string): string {
   ];
   for (const place of atPlaces) {
     const value = cleanMerchant(place[2] || '');
-    if (!value || /^\d/.test(value) || /sgt|hotline|enquir/i.test(value)) continue;
+    if (!value || /^\d/.test(value) || /sgt|hotline|enquir|any time|bottom bar|the end of/i.test(value) || isBankName(value)) continue;
     return value;
   }
 
@@ -267,18 +317,21 @@ function extractMerchant(text: string, body: string): string {
   }
 
   const fromTo = body.match(/\b(?:from|to)\s+([A-Z][A-Za-z0-9\s&'-]{1,40}?)(?:\.|$|\s+on\b)/);
-  if (fromTo?.[1] && !/card|account|your/i.test(fromTo[1])) return cleanMerchant(fromTo[1]);
+  if (fromTo?.[1] && !/card|account|your|page/i.test(fromTo[1]) && !isBankName(fromTo[1])) return cleanMerchant(fromTo[1]);
   return '';
 }
 
 function inferKind(text: string, credit: boolean): ObservationKind {
   if (credit && /refund/i.test(text)) return 'refund';
-  if (/paynow/i.test(text) || (/\bsent\b/i.test(text) && !credit)) return 'transfer';
+  if (DEPOSIT_ALERT.test(text)) return 'deposit';
+  if (/paynow|funds? transfer/i.test(text) || (/\bsent\b/i.test(text) && !credit)) return 'transfer';
   if (credit) return 'deposit';
   return 'purchase';
 }
 
 function inferDirection(text: string, amountIndex: number): { credit: boolean; explicit: boolean } {
+  if (OUTGOING_REQUEST.test(text)) return { credit: false, explicit: true };
+  if (DEPOSIT_ALERT.test(text)) return { credit: true, explicit: true };
   const window = text.slice(Math.max(0, amountIndex - 60), amountIndex + 80);
   if (CREDIT_WORDS.test(window) || CREDIT_WORDS.test(text)) {
     if (DEBIT_WORDS.test(window) && !CREDIT_WORDS.test(window)) {
@@ -298,7 +351,7 @@ export function extractBankAlert(
 ): BankAlertExtraction {
   const from = extractHeader(raw, 'From');
   const subject = extractHeader(raw, 'Subject');
-  const body = extractBody(raw);
+  const body = readableBody(raw);
   const text = `${from}\n${subject}\n${body}`;
   const domain = senderDomain(from);
   // A caller that knows the sender another way (an SMS sender ID) passes the hint in.
@@ -306,8 +359,13 @@ export function extractBankAlert(
   const amount = extractAmount(text);
   const last4 = extractLast4(text);
   const merchantText = extractMerchant(text, body);
-  const timestamp = parseSingaporeDateTime(`${subject}\n${body}`)
-    ?? parseRfc2822Date(extractHeader(raw, 'Date'));
+  const sentAt = parseRfc2822Date(extractHeader(raw, 'Date'));
+  const written = parseSingaporeDateTime(`${subject}\n${body}`);
+  // Banks send alerts within days. A date further off was misread (a reference number, a template
+  // version, a day and month with no year), and the email's own date is right.
+  const misread = written !== null && sentAt !== null
+    && (sentAt - written > ALERT_MAX_LAG_MS || written - sentAt > ALERT_MAX_LEAD_MS);
+  const timestamp = written === null || misread ? sentAt : written;
   const direction = inferDirection(text, amount?.index ?? 0);
   const amountCents = amount
     ? (direction.credit ? Math.abs(amount.cents) : -Math.abs(amount.cents))

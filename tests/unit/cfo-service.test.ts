@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { runMigrations } from '../../src/server/db/migrations.js';
-import { addMonths, balanceFromStoredEmail, CfoService, flowKind, yearsToTarget } from '../../src/server/services/cfo-service.js';
+import { addMonths, CfoService, flowKind, yearsToTarget } from '../../src/server/services/cfo-service.js';
 import { extractAsAtMonth, extractStatementDateUnderHeading } from '../../src/server/adapters/singapore/statement-dates.js';
 import { sgDate } from '../../src/server/lib/sg-time.js';
 
@@ -71,13 +71,23 @@ describe('CfoService', () => {
 
   it('never calls uncategorised money income, but does count it as spending', () => {
     healthy();
-    tx('bank', '2026-06-12', 900_00, null);
+    tx('bank', '2026-06-12', 500_00, null);
     tx('bank', '2026-06-13', -300_00, null);
     const s = cfo.snapshot();
     expect(s.flow.monthlyInCents).toBe(5_000_00);
-    expect(s.flow.unsortedInCents).toBe(900_00);
+    expect(s.flow.unsortedInCents).toBe(500_00);
     expect(s.flow.monthlyOutCents).toBe(3_100_00);
     expect(s.flow.unsortedShare).toBeCloseTo(300 / 9300);
+  });
+
+  it('shows no averages while a large deposit is unexplained', () => {
+    healthy();
+    tx('bank', '2026-06-12', 4_000_00, null);
+    const s = cfo.snapshot();
+    expect(s.flow).toMatchObject({ complete: false, savingsRate: null, monthlyInCents: null, monthlyOutCents: null });
+    expect(s.runway.months).toBeNull();
+    expect(s.freedom.targetCents).toBeNull();
+    expect(s.action.kind).toBe('sort-income');
   });
 
   it('keeps a one-off cost out of the averages and shows it beside them', () => {
@@ -103,7 +113,7 @@ describe('CfoService', () => {
   it('names cash places whose spending no month includes', () => {
     healthy();
     cfo.savePlace({ name: 'Wallet', kind: 'cash' });
-    expect(cfo.snapshot().flow.leavesOut).toEqual(['Wallet']);
+    expect(cfo.snapshot().flow).toMatchObject({ leavesOut: ['Wallet'], complete: false, savingsRate: null });
   });
 
   it('drops a month when one statement does not open where the last one closed', () => {
@@ -144,22 +154,58 @@ describe('CfoService', () => {
     expect(s.action.evidence).toContain('Jul 2026 to Sept 2026'.replace('Sept', new Date(Date.UTC(2026, 8, 1)).toLocaleDateString('en-SG', { month: 'short' })));
   });
 
-  it('counts a card as owed and finishes its last month from alerts', () => {
+  it('counts a card as owed and waits for the next statement to complete a month', () => {
     healthy();
     account('card', 'credit');
-    statement('card', '2026-05-26', '2026-06-25', 0, 500_00);
-    expect(cfo.snapshot().flow.months.map((m) => m.month)).not.toContain('2026-06');
+    statement('card', '2026-05-26', '2026-06-25', 0, -500_00);
     tx('card', '2026-07-02', -10_00, null);
     const s = cfo.snapshot();
-    expect(s.flow.months.map((m) => m.month)).toContain('2026-06');
+    expect(s.flow.months.map((m) => m.month)).not.toContain('2026-06');
     expect(s.netWorth.cents).toBe(5_500_00);
   });
 
-  it('a listed place with no balance keeps the total partial until one is entered', () => {
+  it('counts a card in credit as money the owner has', () => {
+    healthy();
+    account('card', 'credit');
+    statement('card', '2026-05-26', '2026-06-25', 0, 130_00);
+    expect(cfo.snapshot().netWorth.cents).toBe(6_130_00);
+  });
+
+  it('leaves out a statement that does not add up, and says so', () => {
+    healthy();
+    db.prepare("UPDATE statement_periods SET status = 'unbalanced' WHERE closing_balance_cents = 600000").run();
+    const s = cfo.snapshot();
+    expect(s.places[0]).toMatchObject({ status: 'behind', unreconciledMonths: ['2026-06'], balanceCents: 200 });
+    expect(s.flow.months.map((m) => m.month)).toEqual(['2026-04', '2026-05']);
+    expect(s.netWorth.cents).toBeNull();
+  });
+
+  it('hides net worth until a large purchase is listed', () => {
+    healthy();
+    tx('bank', '2026-04-12', -150_000_00, null, 'CASHIERS ORDER');
+    let s = cfo.snapshot();
+    expect(s.netWorth).toMatchObject({ cents: null, complete: false });
+    expect(s.netWorth.unlisted[0]).toContain('12 Apr 2026');
+    expect(s.action.kind).toBe('add-place');
+    cfo.recordBalance(cfo.savePlace({ name: 'Home', kind: 'property' }), 150_000_00, NOW);
+    s = cfo.snapshot();
+    expect(s.netWorth).toMatchObject({ cents: 156_000_00, complete: true, unlisted: [] });
+  });
+
+  it('does not take a move between own accounts for a purchase', () => {
+    healthy();
+    account('savings', 'budget');
+    statement('savings', '2026-06-01', '2026-06-30', 0, 0);
+    tx('bank', '2026-06-12', -150_000_00, null, 'FUND TRANSFER');
+    tx('savings', '2026-06-12', 150_000_00, null, 'FUND TRANSFER');
+    expect(cfo.snapshot().netWorth.unlisted).toEqual([]);
+  });
+
+  it('a listed place with no balance hides the total until one is entered', () => {
     healthy();
     const id = cfo.savePlace({ name: 'Broker', kind: 'invested', lastNoticeAt: at('2026-07-03') });
     let s = cfo.snapshot();
-    expect(s.netWorth).toMatchObject({ complete: false, missing: ['Broker'], cents: 6_000_00 });
+    expect(s.netWorth).toMatchObject({ complete: false, missing: ['Broker'], cents: null });
     expect(s.freedom.yearsLeft).toBeNull();
     expect(s.action).toMatchObject({ kind: 'enter-balances', placeIds: [id] });
     expect(s.action.evidence).toContain('3 Jul 2026');
@@ -188,62 +234,6 @@ describe('CfoService', () => {
     expect(cfo.snapshot().places).toEqual([]);
   });
 
-  it('reads a balance from a stored statement or email only as a suggestion to confirm', async () => {
-    account('bank', 'budget');
-    statement('bank', '2026-06-01', '2026-06-30', 0, 123400);
-    const bankPlace = cfo.savePlace({ name: 'Bank', kind: 'cash' });
-    const brokerPlace = cfo.savePlace({ name: 'Synthetic Broker', kind: 'invested' });
-    const loanPlace = cfo.savePlace({ name: 'Loan Co', kind: 'debt' });
-    const docs = new Map<string, Buffer>([
-      ['doc-broker', Buffer.from('From: statements@broker.example\nDate: Tue, 14 Jul 2026 09:00:00 +0800\nSubject: Synthetic Broker statement\n\nPortfolio value: S$ 9,876.54\n')],
-      ['doc-loan', Buffer.from('From: loans@example.test\nDate: Mon, 13 Jul 2026 09:00:00 +0800\nSubject: Loan Co\n\nOutstanding balance S$5,000.00\n')],
-      ['doc-alert', Buffer.from('From: alerts@bank.example\nDate: Tue, 14 Jul 2026 09:00:00 +0800\nSubject: Bank alert\n\nYour account was debited SGD 12.34 at SYNTHETIC SHOP.\n')],
-    ]);
-    const addDoc = db.prepare("INSERT INTO raw_documents (hash, household_id, filename, mime_type, uploaded_at, size_bytes) VALUES (?, 'hh-1', ?, 'message/rfc822', ?, ?)");
-    addDoc.run('doc-broker', 'email_broker.eml', NOW, docs.get('doc-broker')!.length);
-    addDoc.run('doc-loan', 'email_loan.eml', NOW, docs.get('doc-loan')!.length);
-    addDoc.run('doc-alert', 'email_alert.eml', NOW, docs.get('doc-alert')!.length);
-    const service = new CfoService(db, () => NOW, {
-      retrieve: async (hash) => {
-        const content = docs.get(hash);
-        if (!content) throw new Error('missing');
-        return content;
-      },
-    });
-    const suggestions = await service.balanceSuggestions();
-    const byPlace = new Map(suggestions.map((row) => [row.placeId, row]));
-    expect(byPlace.get(bankPlace)).toMatchObject({ amountCents: 123400, source: 'statement', label: 'found, please confirm' });
-    expect(byPlace.get(brokerPlace)).toMatchObject({ amountCents: 987654, source: 'email', label: 'found, please confirm' });
-    expect(byPlace.get(loanPlace)).toMatchObject({ amountCents: 500000, source: 'email', label: 'found, please confirm' });
-    for (const row of suggestions) expect(row.label).toBe('found, please confirm');
-    // Nothing was saved: the places still have no balance until the owner confirms.
-    expect(cfo.snapshot().places.filter((p) => [bankPlace, brokerPlace, loanPlace].includes(p.id)).map((p) => p.balanceCents))
-      .toEqual([null, null, null]);
-    expect(cfo.recordBalance(brokerPlace, 987654, byPlace.get(brokerPlace)!.asOf)).toBe(true);
-    expect(cfo.snapshot().places.find((p) => p.id === brokerPlace)?.balanceCents).toBe(987654);
-  });
-
-  it('prefers the newest stored source and never treats a transaction alert as a balance', async () => {
-    account('bank', 'budget');
-    statement('bank', '2026-06-01', '2026-06-30', 0, 123400);
-    const place = cfo.savePlace({ name: 'Bank', kind: 'cash' });
-    const docs = new Map<string, Buffer>([
-      ['later', Buffer.from('Date: Wed, 15 Jul 2026 09:00:00 +0800\nSubject: Bank\n\nTotal balance S$2,000.00\n')],
-      ['alert', Buffer.from('Date: Thu, 16 Jul 2026 09:00:00 +0800\nSubject: Bank alert\n\nYou spent SGD 12.34 at SHOP.\n')],
-    ]);
-    const add = db.prepare("INSERT INTO raw_documents (hash, household_id, filename, mime_type, uploaded_at, size_bytes) VALUES (?, 'hh-1', ?, 'message/rfc822', ?, ?)");
-    add.run('later', 'email_later.eml', NOW - 2000, docs.get('later')!.length);
-    add.run('alert', 'email_alert.eml', NOW - 1000, docs.get('alert')!.length);
-    const other = cfo.savePlace({ name: 'No Source', kind: 'invested' });
-    const service = new CfoService(db, () => NOW, { retrieve: async (hash) => docs.get(hash)! });
-    const suggestions = await service.balanceSuggestions();
-    expect(suggestions.find((s) => s.placeId === place)).toMatchObject({ amountCents: 200000, source: 'email' });
-    expect(suggestions.find((s) => s.placeId === other)).toBeUndefined();
-    expect(balanceFromStoredEmail('You spent SGD 12.34 at SHOP')).toBeNull();
-    expect(balanceFromStoredEmail('Total balance S$1,234.56')).toBe(123456);
-    expect(balanceFromStoredEmail('No money words here 123.45')).toBeNull();
-  });
-
   it('puts costly debt before investing once the buffer is there', () => {
     healthy(40_000_00);
     expect(cfo.snapshot().stage.id).toBe('invest');
@@ -258,6 +248,9 @@ describe('small rules', () => {
   it('sorts movements', () => {
     expect(flowKind('expenses.personal-expenses.food', 5, '', false)).toBe('out');
     expect(flowKind(null, 5, 'INTEREST CREDIT', false)).toBe('in');
+    expect(flowKind('income.active-income.work-salary', -5, '', false)).toBe('unsorted-out');
+    expect(flowKind('expenses.investment-transfers.broker', -5, '', false)).toBe('moved');
+    expect(flowKind('expenses.claimable-expenses.hosting', -5, '', false)).toBe('moved');
     expect(flowKind(null, 5, 'PAYMENT RECEIVED', true)).toBe('moved');
     expect(flowKind(null, -20_000_000, 'HOUSE', false)).toBe('moved');
   });

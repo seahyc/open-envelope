@@ -2,6 +2,7 @@ import type { Adapter, ParsedObservation, ParseResult, StatementPeriod } from '.
 import type { ObservationKind } from '../../../shared/types.js';
 import { extractStatementText, extractTextForDetection } from '../../lib/pdf-text-extractor.js';
 import {
+  cardCycleFromStatementDate,
   extractHeaderYear,
   extractStatementDate,
   extractStatementDateUnderHeading,
@@ -20,7 +21,7 @@ import {
   last4FromDigits,
   lastMoneyAfterLabel,
 } from './statement-layout.js';
-import { sgDate, sgMonth, sgYear } from '../../lib/sg-time.js';
+import { sgDate } from '../../lib/sg-time.js';
 
 const NAMED_DATE = /^\s*(\d{2})\s+([A-Z]{3})\s+(.*)$/i;
 const TWO_NUMERIC_DATES = /^\s*(\d{2}\/\d{2}\/\d{4})\s+(\d{2}\/\d{2}\/\d{4})\s+(.*)$/;
@@ -53,7 +54,7 @@ export class DbsCardAdapter implements Adapter {
     const period = extractStatementPeriod(text);
     const statementDate = extractStatementDate(text) ?? extractStatementDateUnderHeading(text);
     const headerYear = extractHeaderYear(text);
-    const periodStart = period?.start ?? (statementDate ? sgDate(sgYear(statementDate), sgMonth(statementDate), 1) : null);
+    const periodStart = period?.start ?? (statementDate ? cardCycleFromStatementDate(statementDate).start : null);
     const periodEnd = period?.end ?? statementDate ?? null;
 
     const observations = this.parseRows(text, accountHint, periodStart, periodEnd, headerYear);

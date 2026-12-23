@@ -341,7 +341,7 @@ export class CategoriserService {
   }
 
   private finalize(outcome: CategoriserOutcome, txn: TransactionFacts): CategoriserOutcome {
-    const guarded = guardCategoryDirection(this.schema, outcome.categoryId, txn.amountCents);
+    const guarded = guardCategoryDirection(this.schema, outcome.categoryId, txn.amountCents, txn.merchant);
     let next = outcome;
     if (guarded.blocked) {
       const ssic = guessFromSsic({
