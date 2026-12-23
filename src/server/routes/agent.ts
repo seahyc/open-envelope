@@ -46,7 +46,15 @@ export function registerAgentReadRoutes(
   app.get('/api/agent/events', (c) =>
     withAgent(c, (agent) => agentRead.events(agent, { after: c.req.query('after'), limit: c.req.query('limit') })));
 
+  app.get('/api/agent/observations', (c) => withAgent(c, (agent) => agentRead.observations(agent, {
+    kind: c.req.query('kind'), since: c.req.query('since'), limit: c.req.query('limit'),
+  })));
+
   if (!fitness) return;
+
+  /** Training data is health data: the person's own switch applies to reading and writing it. */
+  const shared = (agent: ReadAgent) => agentRead.sharing.effective(agent.memberId, agent.name, 'health').level === 'on';
+  const NOT_SHARED: ReadResult = { status: 403, body: { error: 'not_shared' } };
 
   /** A write: authenticate before reading the body, which is JSON and bounded. */
   const withBody = async (c: Context, fn: (agent: ReadAgent, body: unknown) => ReadResult) => {
@@ -65,20 +73,20 @@ export function registerAgentReadRoutes(
     return respond(c, agent, (a) => fn(a, body));
   };
 
-  app.get('/api/agent/fitness/summary', (c) => withAgent(c, (agent) => fitness.summary(agent, { days: c.req.query('days') })));
-  app.get('/api/agent/fitness/sets', (c) => withAgent(c, (agent) => fitness.sets(agent, {
+  app.get('/api/agent/fitness/summary', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : fitness.summary(agent, { days: c.req.query('days') })));
+  app.get('/api/agent/fitness/sets', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : fitness.sets(agent, {
     days: c.req.query('days'), exercise: c.req.query('exercise'), limit: c.req.query('limit'),
   })));
-  app.get('/api/agent/fitness/workouts', (c) => withAgent(c, (agent) => fitness.workouts(agent, {
+  app.get('/api/agent/fitness/workouts', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : fitness.workouts(agent, {
     days: c.req.query('days'), limit: c.req.query('limit'),
   })));
-  app.get('/api/agent/fitness/body', (c) => withAgent(c, (agent) => fitness.body(agent, {
+  app.get('/api/agent/fitness/body', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : fitness.body(agent, {
     days: c.req.query('days'), metric: c.req.query('metric'),
   })));
-  app.post('/api/agent/fitness/sets', (c) => withBody(c, (agent, body) => fitness.logSets(agent, body)));
-  app.post('/api/agent/fitness/workouts', (c) => withBody(c, (agent, body) => fitness.logWorkouts(agent, body)));
-  app.post('/api/agent/fitness/body', (c) => withBody(c, (agent, body) => fitness.logBody(agent, body)));
-  app.put('/api/agent/fitness/profile', (c) => withBody(c, (agent, body) => fitness.setProfile(agent, body)));
-  app.put('/api/agent/fitness/gyms', (c) => withBody(c, (agent, body) => fitness.setGym(agent, body)));
-  app.put('/api/agent/fitness/plan', (c) => withBody(c, (agent, body) => fitness.setPlan(agent, body)));
+  app.post('/api/agent/fitness/sets', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.logSets(agent, body)));
+  app.post('/api/agent/fitness/workouts', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.logWorkouts(agent, body)));
+  app.post('/api/agent/fitness/body', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.logBody(agent, body)));
+  app.put('/api/agent/fitness/profile', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.setProfile(agent, body)));
+  app.put('/api/agent/fitness/gyms', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.setGym(agent, body)));
+  app.put('/api/agent/fitness/plan', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.setPlan(agent, body)));
 }

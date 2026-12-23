@@ -8,6 +8,8 @@ import { verifySecret } from '../../lib/sealed-secret.js';
 import { DEFAULT_HOUSEHOLD_ID } from '../../lib/tenancy.js';
 import { parseBasic } from '../context/location-ingest.js';
 import { haversineMeters } from '../context/place-visits.js';
+import { ObservationService, SAMPLES_MAX } from '../personal/observations.js';
+import { SHARE_LEVELS, SharingService, type ShareKind, type ShareLevel } from '../personal/sharing.js';
 import type { ApnsEnv, ApnsTransport } from './apns.js';
 import { parsePushPublicKey, sealForDevice } from './push-crypto.js';
 
@@ -33,6 +35,9 @@ export const ANSWER_TEXT_MAX = 1000;
 export const DEFAULT_DAILY_BUDGET = 4;
 export const DEFAULT_TZ_OFFSET_MIN = 8 * 60;
 export const QUIET_PLACE_RADIUS_M = 150;
+export const ZONE_RADIUS_M = 120;
+/** A batch of health samples is larger than the other phone requests. */
+export const HEALTH_MAX_BYTES = 256 * 1024;
 /** A location point older than this does not say where he is now. */
 export const CURRENT_LOCATION_MAX_AGE_MS = 30 * 60_000;
 const DEFAULT_EXPIRY_MIN = 240;
@@ -120,6 +125,10 @@ export class PhoneService {
   private verifiedDevices = new Map<string, { digest: Buffer; secretHash: string }>();
   private authFailures = new Map<string, number[]>();
   private hits = new Map<string, number[]>();
+  private sharing: SharingService;
+  /** Readers of a member's data besides phone agents (the read tokens), and the home they imply. */
+  readers: (memberId: string) => Array<{ name: string; scopes: string[] }> = () => [];
+  homeFor: (memberId: string) => { lat: number; lng: number } | null = () => null;
   dailyBudget: number;
   tzOffsetMinutes: number;
   defaultTopic: string | null;
@@ -133,6 +142,7 @@ export class PhoneService {
     this.dailyBudget = options.dailyBudget ?? DEFAULT_DAILY_BUDGET;
     this.tzOffsetMinutes = options.tzOffsetMinutes ?? DEFAULT_TZ_OFFSET_MIN;
     this.defaultTopic = options.defaultTopic ?? null;
+    this.sharing = new SharingService(db, now);
   }
 
   static optionsFromEnv(env: NodeJS.ProcessEnv = process.env): PhoneServiceOptions {
@@ -403,6 +413,85 @@ export class PhoneService {
     return this.getPrompt(agent, id);
   }
 
+  // ------------------------------------------------------- the person's own data
+
+  /** Health samples from the person's own phone. */
+  health(device: DeviceRow, body: unknown): PhoneResult {
+    const samples = (body as { samples?: unknown } | null)?.samples;
+    if (!Array.isArray(samples) || samples.length > SAMPLES_MAX) return { status: 400, body: { error: 'samples' } };
+    const result = new ObservationService(this.db, this.now)
+      .ingest({ memberId: device.member_id, householdId: device.household_id }, samples);
+    return { status: 200, body: result };
+  }
+
+  /** Who reads this person's data, and at what level. */
+  sharingState(device: DeviceRow): PhoneResult {
+    const member = device.member_id;
+    const scopes = new Map<string, Set<string>>();
+    for (const reader of this.readers(member)) scopes.set(reader.name, new Set(reader.scopes));
+    for (const agent of this.agents.values()) {
+      if (agent.memberId !== member) continue;
+      const set = scopes.get(agent.name) ?? new Set<string>();
+      scopes.set(agent.name, set.add('questions'));
+    }
+    const name = this.db.prepare('SELECT name FROM household_members WHERE id = ?').get(member) as { name: string } | undefined;
+    return {
+      status: 200,
+      body: {
+        member: name?.name ?? member,
+        paused: this.sharing.paused(member),
+        consumers: [...scopes.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([consumer, set]) => {
+          const can = (list: string[]) => list.some((s) => set.has(s));
+          return {
+            name: consumer,
+            location: can(['location', 'presence', 'events', 'questions'])
+              ? this.sharing.grant(member, consumer, 'location').level : null,
+            health: can(['fitness', 'fitness-write']) ? this.sharing.grant(member, consumer, 'health').level : null,
+          };
+        }),
+      },
+    };
+  }
+
+  /** Change one switch, or pause and resume everything. Only the person's own phone can. */
+  setSharing(device: DeviceRow, body: unknown): PhoneResult {
+    const input = (body ?? {}) as { paused?: unknown; consumer?: unknown; kind?: unknown; level?: unknown };
+    if (typeof input.paused === 'boolean') {
+      this.sharing.setPaused(device.member_id, input.paused);
+      return this.sharingState(device);
+    }
+    const kind = input.kind as ShareKind;
+    const level = input.level as ShareLevel;
+    if (typeof input.consumer !== 'string' || !AGENT_NAME.test(input.consumer)
+      || !(kind === 'location' || kind === 'health') || !SHARE_LEVELS[kind].includes(level)) {
+      return { status: 400, body: { error: 'consumer, kind and level' } };
+    }
+    this.sharing.set(device.member_id, input.consumer, kind, level);
+    return this.sharingState(device);
+  }
+
+  /** Places worth a geofence on this person's own phone: home, then where they spend most time. */
+  zones(device: DeviceRow): PhoneResult {
+    const places: Array<{ id: string; lat: number; lng: number; radiusM: number; dwell: number }> = [];
+    const home = this.homeFor(device.member_id);
+    if (home) places.push({ id: 'home', lat: home.lat, lng: home.lng, radiusM: ZONE_RADIUS_M, dwell: Infinity });
+    const visits = this.db.prepare(`
+      SELECT id, lat, lng, left_at - arrived_at AS dwell FROM place_visits
+      WHERE member_id = ? AND left_at >= ? ORDER BY arrived_at
+    `).all(device.member_id, this.now() - 60 * 86_400_000) as Array<{ id: string; lat: number; lng: number; dwell: number }>;
+    const clusters: typeof places = [];
+    for (const v of visits) {
+      if (home && haversineMeters(home, v) <= 2 * ZONE_RADIUS_M) continue;
+      const found = clusters.find((c) => haversineMeters(c, v) <= 2 * ZONE_RADIUS_M);
+      if (found) found.dwell += v.dwell;
+      else clusters.push({ id: `place-${v.id}`, lat: v.lat, lng: v.lng, radiusM: ZONE_RADIUS_M, dwell: v.dwell });
+    }
+    // An hour in total: somewhere that matters, not a long queue once.
+    places.push(...clusters.filter((c) => c.dwell >= 3_600_000).sort((a, b) => b.dwell - a.dwell));
+    // iOS watches at most 20 regions per app.
+    return { status: 200, body: { zones: places.slice(0, 10).map(({ dwell: _dwell, ...zone }) => zone) } };
+  }
+
   /** Where the phone last was, the last place visit, and how many questions are left today. */
   context(agent: Agent): PhoneResult {
     const now = this.now();
@@ -412,6 +501,8 @@ export class PhoneService {
     `).get(agent.memberId) as
       | { lat: number; lng: number; accuracy_m: number | null; recorded_at: number; received_at: number; raw_json: string | null; device_id: string }
       | undefined;
+    const grant = this.sharing.effective(agent.memberId, agent.name, 'location');
+    const visible = this.sharing.visibleAt(agent.memberId, grant.since);
     const extra = point?.raw_json ? safeJson(point.raw_json) : {};
     const visit = this.db.prepare(`
       SELECT lat, lng, arrived_at, left_at, place_name FROM place_visits
@@ -430,7 +521,7 @@ export class PhoneService {
       status: 200,
       body: {
         now,
-        location: point
+        location: point && grant.level === 'precise' && visible(point.recorded_at)
           ? {
               lat: point.lat,
               lng: point.lng,
@@ -445,7 +536,7 @@ export class PhoneService {
               network: extra.conn ?? null,
             }
           : null,
-        lastVisit: visit
+        lastVisit: visit && grant.level === 'precise' && visible(visit.arrived_at) && visible(visit.left_at)
           ? { lat: visit.lat, lng: visit.lng, arrivedAt: visit.arrived_at, leftAt: visit.left_at, placeName: visit.place_name }
           : null,
         phone: device

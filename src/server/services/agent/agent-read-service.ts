@@ -4,6 +4,8 @@ import { logger } from '../../lib/logger.js';
 import { householdIdForMember } from '../../lib/member-identity.js';
 import { DEFAULT_HOUSEHOLD_ID } from '../../lib/tenancy.js';
 import { haversineMeters } from '../context/place-visits.js';
+import { ObservationService } from '../personal/observations.js';
+import { SharingService } from '../personal/sharing.js';
 
 /**
  * Access for assistants (bots), separate from the web login and from the phone routes.
@@ -186,11 +188,43 @@ export class AgentReadService {
   private failures: number[] = [];
   private shared: SharedRules = parseSharedRules('');
 
+  readonly sharing: SharingService;
+
   constructor(
     private db: Database.Database,
     private now: () => number = Date.now,
     private home: { lat: number; lng: number } | null = null,
-  ) {}
+  ) {
+    this.sharing = new SharingService(db, now);
+  }
+
+  /** The names of the tokens that read one member's data, with their scopes. */
+  consumersFor(memberId: string): Array<{ name: string; scopes: AgentScope[] }> {
+    return [...this.agents.values()].filter((e) => e.agent.memberId === memberId)
+      .map((e) => ({ name: e.agent.name, scopes: [...e.agent.scopes].sort() }));
+  }
+
+  /** The newest point this reader may see. */
+  private sharedPoint(memberId: string, since: number): PointRow | undefined {
+    const visible = this.sharing.visibleAt(memberId, since);
+    const rows = this.db.prepare(`
+      SELECT id, lat, lng, accuracy_m, recorded_at, received_at, raw_json
+      FROM location_points WHERE member_id = ? AND recorded_at >= ? ORDER BY recorded_at DESC LIMIT 2000
+    `).all(memberId, since) as PointRow[];
+    return rows.find((row) => visible(row.recorded_at));
+  }
+
+  observations(agent: ReadAgent, query: { kind?: string; since?: string; limit?: string }): ReadResult {
+    if (!agent.scopes.has('fitness')) return { status: 403, body: { error: 'scope' } };
+    const grant = this.sharing.effective(agent.memberId, agent.name, 'health');
+    if (grant.level === 'off') return { status: 403, body: { error: 'not_shared' } };
+    const observations = new ObservationService(this.db, this.now).read(
+      agent.memberId,
+      { kind: query.kind, since: query.since ? Number(query.since) || 0 : undefined, limit: Number(query.limit) || undefined },
+      this.sharing.visibleAt(agent.memberId, grant.since),
+    );
+    return { status: 200, body: { now: this.now(), observations } };
+  }
 
   static homeFromEnv(env: NodeJS.ProcessEnv = process.env): { lat: number; lng: number } | null {
     const [lat, lng] = (env.AGENT_HOME || '').split(',').map((part) => Number(part.trim()));
@@ -265,13 +299,6 @@ export class AgentReadService {
     };
   }
 
-  private lastPoint(memberId: string): PointRow | undefined {
-    return this.db.prepare(`
-      SELECT id, lat, lng, accuracy_m, recorded_at, received_at, raw_json
-      FROM location_points WHERE member_id = ? ORDER BY recorded_at DESC LIMIT 1
-    `).get(memberId) as PointRow | undefined;
-  }
-
   /** Home is `AGENT_HOME` when set, else the place with the most night-time dwell in 60 days. */
   homeFor(memberId: string): { lat: number; lng: number; source: 'config' | 'inferred' } | null {
     if (this.home) return { ...this.home, source: 'config' };
@@ -297,7 +324,12 @@ export class AgentReadService {
   presence(agent: ReadAgent): ReadResult {
     if (!agent.scopes.has('presence') && !agent.scopes.has('location')) return { status: 403, body: { error: 'scope' } };
     const now = this.now();
-    const point = this.lastPoint(agent.memberId);
+    const grant = this.sharing.effective(agent.memberId, agent.name, 'location');
+    if (grant.level === 'off') {
+      const reason = this.sharing.paused(agent.memberId) ? 'paused' : 'not shared';
+      return { status: 200, body: { now, state: 'unknown', reason, lastSeenAt: null, ageSeconds: null, motion: null } };
+    }
+    const point = this.sharedPoint(agent.memberId, grant.since);
     const home = this.homeFor(agent.memberId);
     let state: 'home' | 'away' | 'travelling' | 'unknown' = 'unknown';
     let reason = 'no location yet';
@@ -317,7 +349,7 @@ export class AgentReadService {
         reason,
         lastSeenAt: point?.recorded_at ?? null,
         ageSeconds: point ? Math.round((now - point.recorded_at) / 1000) : null,
-        motion: extra.motion ?? null,
+        motion: grant.level === 'precise' ? extra.motion ?? null : null,
       },
     };
   }
@@ -326,12 +358,16 @@ export class AgentReadService {
     if (!agent.scopes.has('location') && !agent.scopes.has('events')) return { status: 403, body: { error: 'scope' } };
     const now = this.now();
     const hours = clampInt(query.hours, 24, 1, 24 * 14);
-    const point = this.lastPoint(agent.memberId);
+    const grant = this.sharing.effective(agent.memberId, agent.name, 'location');
+    if (grant.level !== 'precise') return { status: 403, body: { error: 'not_shared' } };
+    const visible = this.sharing.visibleAt(agent.memberId, grant.since);
+    const point = this.sharedPoint(agent.memberId, grant.since);
     const extra = safeJson(point?.raw_json ?? null);
     const visits = this.db.prepare(`
       SELECT lat, lng, arrived_at, left_at, place_name FROM place_visits
       WHERE member_id = ? AND left_at >= ? ORDER BY arrived_at DESC LIMIT 50
     `).all(agent.memberId, now - hours * 3_600_000) as VisitRow[];
+    const shared = visits.filter((v) => visible(v.arrived_at) && visible(v.left_at));
     return {
       status: 200,
       body: {
@@ -348,7 +384,7 @@ export class AgentReadService {
               network: extra.conn ?? null,
             }
           : null,
-        visits: visits.map((v) => ({
+        visits: shared.map((v) => ({
           lat: v.lat, lng: v.lng, arrivedAt: v.arrived_at, leftAt: v.left_at, placeName: v.place_name,
         })),
       },
@@ -418,6 +454,17 @@ export class AgentReadService {
     if (after.at < 0) return { status: 400, body: { error: 'cursor' } };
     const limit = clampInt(query.limit, 100, 1, EVENTS_PAGE_MAX);
     const events: FeedEvent[] = [];
+    // The person's own switches. Filtered events still move the cursor, so they are never sent later.
+    const location = this.sharing.effective(agent.memberId, agent.name, 'location');
+    const health = this.sharing.effective(agent.memberId, agent.name, 'health');
+    const locationVisible = this.sharing.visibleAt(agent.memberId, location.since);
+    const healthVisible = this.sharing.visibleAt(agent.memberId, health.since);
+    const allowed = (e: FeedEvent): boolean => {
+      if (e.kind.startsWith('location.')) return location.level === 'precise' && locationVisible(e.recordedAt);
+      if (e.kind.startsWith('fitness.')) return health.level === 'on' && healthVisible(e.recordedAt);
+      if (location.level !== 'precise') e.data.place = null;
+      return true;
+    };
 
     // Points: kind order 0. Sampling drops most points, so scan further than one page.
     const pointScan = Math.min(limit * 20, 5000);
@@ -558,7 +605,7 @@ export class AgentReadService {
         if (candidate && (!next || compareCursor(candidate, next) > 0)) next = candidate;
       }
     }
-    return { status: 200, body: { events: page, next, more: edge !== null } };
+    return { status: 200, body: { events: page.filter(allowed), next, more: edge !== null } };
   }
 }
 

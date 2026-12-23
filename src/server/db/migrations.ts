@@ -1033,6 +1033,47 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    // Personal data boundary: observations from any source, and who may read a person's data.
+    version: 25,
+    name: 'personal_sharing_and_observations',
+    up: `
+      CREATE TABLE IF NOT EXISTS personal_observations (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        value REAL,
+        unit TEXT,
+        observed_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        received_at INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        device TEXT,
+        accuracy REAL,
+        original TEXT NOT NULL,
+        key TEXT NOT NULL,
+        FOREIGN KEY (member_id) REFERENCES household_members(id),
+        UNIQUE (member_id, source, key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_personal_observations_time ON personal_observations(member_id, kind, observed_at);
+      CREATE TABLE IF NOT EXISTS sharing_grants (
+        member_id TEXT NOT NULL,
+        consumer TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        level TEXT NOT NULL,
+        since INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (member_id, consumer, kind)
+      );
+      CREATE TABLE IF NOT EXISTS sharing_pauses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        member_id TEXT NOT NULL,
+        from_at INTEGER NOT NULL,
+        to_at INTEGER
+      );
+    `,
+  },
 ];
 
 export function runMigrations(
