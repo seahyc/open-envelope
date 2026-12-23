@@ -20,8 +20,8 @@ const basic = (device: string) => ({
 });
 const token = (name: string) => `oer.${name}.${'s'.repeat(40)}`;
 const bearer = (name: string) => ({ Authorization: `Bearer ${token(name)}` });
-const entry = (name: string, member: string) =>
-  `${name}:${member}:presence+location+events+fitness:${createHash('sha256').update(token(name)).digest('hex')}`;
+const entry = (name: string, member: string, scopes = 'presence+location+events+fitness') =>
+  `${name}:${member}:${scopes}:${createHash('sha256').update(token(name)).digest('hex')}`;
 
 describe('sharing a person\'s data', () => {
   let db: Database.Database;
@@ -50,7 +50,7 @@ describe('sharing a person\'s data', () => {
     location.upsertDevice('a-phone', 'mem-a', SECRET);
     location.upsertDevice('s-phone', 'mem-s', SECRET);
     const agentRead = new AgentReadService(db, () => now, { lat: 1.3, lng: 103.8 });
-    agentRead.bootstrapFromEnv({ AGENT_READ_TOKENS: `${entry('house', 'alex')},${entry('house-sam', 'sam')}` });
+    agentRead.bootstrapFromEnv({ AGENT_READ_TOKENS: `${entry('house', 'alex')},${entry('coach', 'alex', 'fitness-write')},${entry('house-sam', 'sam')}` });
     const phone = new PhoneService(db, null, () => now);
     phone.readers = (member) => agentRead.consumersFor(member);
     phone.homeFor = (member) => agentRead.homeFor(member);
@@ -129,6 +129,7 @@ describe('sharing a person\'s data', () => {
     expect((await json('/api/agent/observations?kind=heart_rate', bearer('house'))).observations).toHaveLength(1);
     expect((await json('/api/agent/fitness/workouts', bearer('house'))).workouts).toHaveLength(1);
     expect((await json('/api/agent/fitness/body', bearer('house'))).metrics).toHaveLength(1);
+    expect((await call('GET', '/api/agent/observations', bearer('coach'))).status).toBe(200);
   });
 
   it('offers the phone its own places to watch', async () => {
