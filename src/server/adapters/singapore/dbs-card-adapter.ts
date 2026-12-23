@@ -4,6 +4,7 @@ import { extractStatementText, extractTextForDetection } from '../../lib/pdf-tex
 import {
   extractHeaderYear,
   extractStatementDate,
+  extractStatementDateUnderHeading,
   extractStatementPeriod,
   lineDateToTimestamp,
 } from './statement-dates.js';
@@ -49,7 +50,7 @@ export class DbsCardAdapter implements Adapter {
     const accountHint = this.extractAccountHint(text);
 
     const period = extractStatementPeriod(text);
-    const statementDate = extractStatementDate(text);
+    const statementDate = extractStatementDate(text) ?? extractStatementDateUnderHeading(text);
     const headerYear = extractHeaderYear(text);
     const periodStart = period?.start ?? (statementDate ? new Date(statementDate.getFullYear(), statementDate.getMonth(), 1) : null);
     const periodEnd = period?.end ?? statementDate ?? null;

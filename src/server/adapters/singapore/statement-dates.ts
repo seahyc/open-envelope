@@ -126,6 +126,19 @@ export function extractStatementPeriod(text: string): { start: Date; end: Date }
   return null;
 }
 
+/** DBS/POSB consolidated statements print only "as at 31 Jul 2026"; they cover that calendar month. */
+export function extractAsAtMonth(text: string): { start: Date; end: Date } | null {
+  const match = text.match(/(?:Account Summary|Transaction Details)\s+as at\s+(\d{1,2}\s+[A-Z]{3}\s+\d{4})/i);
+  const end = match ? parseFullDate(match[1]!) : null;
+  return end ? { start: new Date(end.getFullYear(), end.getMonth(), 1), end } : null;
+}
+
+/** DBS card statements put the date under a "STATEMENT DATE  CREDIT LIMIT  ..." heading row. */
+export function extractStatementDateUnderHeading(text: string): Date | null {
+  const match = text.match(/STATEMENT DATE[ \t]+CREDIT LIMIT[^\n]*\n\s*(\d{1,2}\s+[A-Z]{3}\s+\d{4})\b/i);
+  return match ? parseFullDate(match[1]!) : null;
+}
+
 export function extractStatementDate(text: string): Date | null {
   const numericInline = text.match(
     /(?:Statement Date|STATEMENT DATE)\s*[:\s]+(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})/i

@@ -162,7 +162,7 @@ export function App() {
       </nav>
 
       <main className={`shell-main ${WIDE.has(route) ? 'wide' : ''}`}>
-        {route === 'home' && <HomeView onReview={() => go('review')} onBudget={() => go('budget')} />}
+        {route === 'home' && <HomeView onImport={() => go('import')} />}
         {route === 'review' && <ReviewView onBudget={() => go('budget')} />}
         {route === 'budget' && <BudgetView />}
         {route === 'ledger' && <TransactionsView />}

@@ -1,6 +1,6 @@
 import type { Adapter, ParsedObservation, ParseResult, StatementPeriod } from '../adapter.js';
 import { extractStatementText, extractTextForDetection } from '../../lib/pdf-text-extractor.js';
-import { extractHeaderYear, extractStatementPeriod, lineDateToTimestamp } from './statement-dates.js';
+import { extractAsAtMonth, extractHeaderYear, extractStatementPeriod, lineDateToTimestamp } from './statement-dates.js';
 import {
   collectContinuation,
   extractMoneyTokens,
@@ -46,7 +46,7 @@ export class DbsAccountAdapter implements Adapter {
       section.match(/(\d{3}-\d{5}-\d)/);
     const accountHint = accountMatch ? stripAccountPunctuation(accountMatch[1]!) : 'unknown';
 
-    const period = extractStatementPeriod(text);
+    const period = extractStatementPeriod(text) ?? extractAsAtMonth(text);
     const periodStart = period?.start ?? null;
     const periodEnd = period?.end ?? null;
     const headerYear = extractHeaderYear(text);

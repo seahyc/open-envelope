@@ -42,6 +42,7 @@ export function registerAgentReadRoutes(
   app.get('/api/agent/location', (c) => withAgent(c, (agent) => agentRead.location(agent, { hours: c.req.query('hours') })));
   app.get('/api/agent/transactions', (c) =>
     withAgent(c, (agent) => agentRead.transactions(agent, { days: c.req.query('days'), limit: c.req.query('limit') })));
+  app.get('/api/agent/cfo', (c) => withAgent(c, (agent) => agentRead.cfo(agent)));
   app.get('/api/agent/envelopes', (c) => withAgent(c, (agent) => agentRead.envelopes(agent)));
   app.get('/api/agent/events', (c) =>
     withAgent(c, (agent) => agentRead.events(agent, { after: c.req.query('after'), limit: c.req.query('limit') })));
