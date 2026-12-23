@@ -15,6 +15,11 @@ interface Intelligence {
   copy?: string;
 }
 
+interface SharingState {
+  ownerId: string | null;
+  members: Array<{ id: string; name: string; role: string; financeShared: boolean }>;
+}
+
 export function HouseholdView() {
   const [household, setHousehold] = useState<Household | null>(null);
   const [intelligence, setIntelligence] = useState<Intelligence | null>(null);
@@ -22,6 +27,8 @@ export function HouseholdView() {
   const [error, setError] = useState<string | null>(null);
   const [exported, setExported] = useState(false);
   const [gone, setGone] = useState(false);
+  const [sharing, setSharing] = useState<SharingState | null>(null);
+  const [sharingError, setSharingError] = useState<string | null>(null);
 
   useEffect(() => {
     api<Household>('/api/household')
@@ -30,7 +37,27 @@ export function HouseholdView() {
     api<Intelligence>('/api/household/intelligence')
       .then(setIntelligence)
       .catch(() => undefined);
+    api<SharingState>('/api/household/sharing')
+      .then(setSharing)
+      .catch(() => undefined);
   }, []);
+
+  async function setFinanceShared(memberId: string, shared: boolean) {
+    setSharingError(null);
+    try {
+      await api('/api/household/sharing', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memberId, kind: 'finance', level: shared ? 'on' : 'off' }),
+      });
+      setSharing(await api<SharingState>('/api/household/sharing'));
+    } catch (err) {
+      if (err instanceof ApiClientError && err.kind === 'session') return;
+      setSharingError(`✕ ${err instanceof Error ? err.message : 'Could not change sharing'}`);
+    }
+  }
+
+  const others = sharing?.members.filter((member) => member.id !== sharing.ownerId) ?? [];
 
   async function exportData() {
     setError(null);
@@ -86,6 +113,26 @@ export function HouseholdView() {
         </p>
         <p className="help">Fallback: {intelligence?.fallback ?? 'merchant memory and rules'}.</p>
       </section>
+
+      {others.length > 0 ? (
+        <section className="card" data-testid="household-sharing">
+          <h2>Money sharing</h2>
+          <p className="help">Your money is private by default. Another member sees none of your accounts, balances, transactions or home screen until you share them here.</p>
+          {sharingError ? <div className="error-card" role="alert">{sharingError}</div> : null}
+          {others.map((member) => (
+            <div key={member.id} className="row" data-testid={`sharing-${member.id}`}>
+              <span>{member.name}</span>
+              <button
+                type="button"
+                className={member.financeShared ? 'oe-btn-secondary' : 'oe-btn'}
+                onClick={() => void setFinanceShared(member.id, !member.financeShared)}
+              >
+                {member.financeShared ? 'stop sharing money' : 'share money'}
+              </button>
+            </div>
+          ))}
+        </section>
+      ) : null}
 
       <section className="card">
         <h2>Export</h2>

@@ -749,3 +749,15 @@ Commands:
 Install the user units from `scripts/systemd/` and link the script as
 `~/.local/bin/openenvelope-backup`; enable `openenvelope-backup.timer`,
 `openenvelope-backup-restore-test.timer` and `openenvelope-backup-watchdog.timer`.
+
+### Privacy by default
+
+Household financial data belongs to the member with `role = 'owner'`. Another member who signs in gets no accounts, balances, transactions, income, envelopes, budget, review queue, pipeline, orders or CFO view on any route until the owner turns sharing on. The owner's assistant tokens keep working; a partner's assistant needs the owner to share finance (or uses the existing `shared-finance` rules). Phone, email and other ingest routes authenticate their own callers and are unchanged.
+
+Owner-only sharing switch: `GET /api/household/sharing` and `PUT /api/household/sharing` with `{ "memberId": "...", "kind": "finance", "level": "on" | "off" }`.
+
+Read routes refused to an unshared member: `GET /api/cfo`, `/api/accounts`, `/api/transactions`, `/api/envelopes`, `/api/budget/:month`, `/api/review`, `/api/review-queue`, `/api/pipeline/graph`, `/api/pipeline/status`, `/api/orders/status`, `/api/transfers`, `/api/reconcile/:accountId/periods`, `/api/connections/sms`.
+
+Write routes that stay owner-only even after sharing: `POST /api/cfo/places`, `/api/cfo/places/:id/balance`, `/api/cfo/places/:id/close`, `/api/accounts`, `/api/envelopes`, `/api/budget/allocate`, `/api/transactions/:id/categorize`, `/api/transactions/:id/resolve`, `/api/review/bulk`, `/api/review/undo`, `/api/review/:id/resolve`, `/api/review/:id/enrich`, `/api/review/:id/payee-note`, `/api/import`, `/api/pipeline/seed-synthetic`, `/api/process-observations/:accountId`, `/api/reconcile/:accountId/periods`, `/api/reconcile/periods/:periodId`, `/api/transfers/detect`, `/api/context/links/:id/confirm`, `/api/context/links/:id/reject`.
+
+Always owner-only: `GET /api/household/export`, `GET/PUT /api/household/sharing`, `POST /api/household/delete`, `GET /api/connections/mail-poll`.

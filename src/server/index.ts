@@ -66,6 +66,7 @@ import {
   sessionCookie,
 } from './services/auth-service.js';
 import { exchangeGoogleCode, googleAuthorizeUrl } from './lib/google-oauth.js';
+import { financeSharedWith, householdAccess, isFinancePath, isOwnerOnlyPath, ownerOfHousehold, setFinanceShared } from './lib/privacy.js';
 
 interface AccountMapping {
   folderPattern?: string;
@@ -420,6 +421,33 @@ app.use('*', async (c, next) => {
   });
   
   return;
+});
+
+// Private by default: household financial data belongs to the owner until the owner shares it.
+// Ingest and assistant routes authenticate their own callers and are not touched here.
+const PRIVACY_SKIP_PREFIXES = ['/api/ingest/', '/api/agent/', '/api/hooks/', '/api/auth/', '/api/join/'];
+app.use('/api/*', async (c, next) => {
+  const path = c.req.path;
+  if (PRIVACY_SKIP_PREFIXES.some((prefix) => path.startsWith(prefix))) return next();
+  const finance = isFinancePath(path);
+  const ownerOnly = isOwnerOnlyPath(path);
+  if (!finance && !ownerOnly) return next();
+  const access = householdAccess(db, hh(), c.get('authUser'), config.allowedEmails);
+  if (finance) {
+    const read = c.req.method === 'GET' || c.req.method === 'HEAD';
+    if (!read && !access.isOwner) {
+      c.header('Cache-Control', 'no-store');
+      return c.json({ error: 'owner_only', message: 'Only the owner can change this.' }, 403);
+    }
+    if (!access.canViewFinance) {
+      c.header('Cache-Control', 'no-store');
+      return c.json({ error: 'private', message: "The owner hasn't shared their money with you yet." }, 403);
+    }
+  } else if (!access.isOwner) {
+    c.header('Cache-Control', 'no-store');
+    return c.json({ error: 'owner_only', message: 'Only the owner can do this.' }, 403);
+  }
+  return next();
 });
 
 app.get('/healthz', (c) => {
@@ -913,6 +941,8 @@ app.get('/api/whoami', (c) => {
 app.get('/api/household', (c) => {
   const household = householdService.current();
   if (!household) return c.json({ error: 'No household' }, 404);
+  const access = householdAccess(db, hh(), c.get('authUser'), config.allowedEmails);
+  if (!access.canViewFinance) return c.json({ ...household, onboardingPayload: null });
   return c.json(household);
 });
 
@@ -933,6 +963,36 @@ app.get('/api/household/intelligence', (c) => {
   });
 });
 
+app.get('/api/household/sharing', (c) => {
+  c.header('Cache-Control', 'no-store');
+  const householdId = hh();
+  const owner = ownerOfHousehold(db, householdId);
+  const members = db.prepare(
+    'SELECT id, name, role FROM household_members WHERE household_id = ? ORDER BY created_at, id',
+  ).all(householdId) as Array<{ id: string; name: string; role: string }>;
+  return c.json({
+    ownerId: owner?.id ?? null,
+    members: members.map((member) => ({
+      id: member.id,
+      name: member.name,
+      role: member.role,
+      financeShared: Boolean(owner && member.id !== owner.id && financeSharedWith(db, householdId, member.id)),
+    })),
+  });
+});
+
+app.put('/api/household/sharing', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const body = await c.req.json().catch(() => ({})) as { memberId?: unknown; kind?: unknown; level?: unknown };
+  const memberId = typeof body.memberId === 'string' ? body.memberId : '';
+  if (body.kind !== 'finance' || (body.level !== 'on' && body.level !== 'off') || !memberId) {
+    return c.json({ error: 'Expected memberId, kind finance and level on or off.' }, 400);
+  }
+  const changed = setFinanceShared(db, hh(), memberId, body.level === 'on');
+  if (!changed) return c.json({ error: 'That person is not another member of this household.' }, 404);
+  return c.json({ ok: true, memberId, kind: 'finance', level: body.level });
+});
+
 app.get('/api/household/export', (c) => {
   return c.json(householdService.exportSnapshot());
 });
@@ -948,7 +1008,10 @@ app.post('/api/household/delete', async (c) => {
 });
 
 app.get('/api/onboarding/status', (c) => {
-  return c.json(onboardingService.getStatus());
+  const status = onboardingService.getStatus();
+  const access = householdAccess(db, hh(), c.get('authUser'), config.allowedEmails);
+  if (!access.canViewFinance) return c.json({ ...status, payload: {} });
+  return c.json(status);
 });
 
 app.post('/api/onboarding/progress', async (c) => {

@@ -44,7 +44,7 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   handlers.onOffline?.(false);
   const contentType = response.headers.get('content-type') || '';
 
-  if (response.status === 401 || response.status === 403 || isHtml(contentType)) {
+  if (response.status === 401 || isHtml(contentType)) {
     handlers.onSession?.();
     throw new ApiClientError('session', 'Your session napped. Sign in again — your edit is saved.', response.status);
   }
@@ -52,8 +52,9 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     let message = `Couldn't load (${response.status}). Nothing was saved.`;
     if (contentType.includes('application/json')) {
-      const body = (await response.json().catch(() => ({}))) as { error?: string };
-      if (body.error) message = `${body.error} (${response.status}). Nothing was saved.`;
+      const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+      if (body.message) message = body.message;
+      else if (body.error) message = `${body.error} (${response.status}). Nothing was saved.`;
     }
     const error = new ApiClientError('server', message, response.status);
     if (response.status === 409) {

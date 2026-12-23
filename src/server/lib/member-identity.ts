@@ -57,9 +57,7 @@ export function resolveCurrentMember(
   const members = listMembers(db, householdId);
   if (members.length === 0) return null;
   if (!authUser || authUser === 'anonymous') return members[0] ?? null;
-  const matched = matchMember(members, authUser, options.allowedEmails ?? []);
-  if (matched) return matched;
-  return members[0] ?? null;
+  return matchMember(members, authUser, options.allowedEmails ?? []);
 }
 
 /**
@@ -79,9 +77,7 @@ export function resolveOrProvisionAccessMember(
   }
   const matched = matchMember(members, authUser, allowedEmails);
   if (matched) return matched;
-  if (!options.lazyCreate) {
-    return members[0] ?? null;
-  }
+  if (!options.lazyCreate) return null;
   return provisionAccessMember(db, authUser, {
     ...options,
     allowedEmails,
