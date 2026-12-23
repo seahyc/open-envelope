@@ -215,7 +215,7 @@ export class AgentReadService {
   }
 
   observations(agent: ReadAgent, query: { kind?: string; since?: string; limit?: string }): ReadResult {
-    if (!agent.scopes.has('fitness')) return { status: 403, body: { error: 'scope' } };
+    if (!agent.scopes.has('fitness') && !agent.scopes.has('fitness-write')) return { status: 403, body: { error: 'scope' } };
     const grant = this.sharing.effective(agent.memberId, agent.name, 'health');
     if (grant.level === 'off') return { status: 403, body: { error: 'not_shared' } };
     const observations = new ObservationService(this.db, this.now).read(
