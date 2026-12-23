@@ -1,6 +1,6 @@
 import type { Adapter, ParsedObservation, ParseResult, StatementPeriod } from '../adapter.js';
 import { extractStatementText, extractTextForDetection } from '../../lib/pdf-text-extractor.js';
-import { extractHeaderYear, extractStatementPeriod, lineDateToTimestamp } from './statement-dates.js';
+import { extractHeaderYear, extractHeadingRange, extractStatementPeriod, lineDateToTimestamp } from './statement-dates.js';
 import {
   classifyMoneyColumn,
   collectContinuation,
@@ -66,14 +66,14 @@ export class Ocbc360Adapter implements Adapter {
       text.match(/Account No\.?\s*[:\s]+(\d{3}-\d+-\d+)/i);
     const accountHint = accountMatch ? stripAccountPunctuation(accountMatch[1]!) : 'unknown';
 
-    const period = extractStatementPeriod(text);
+    const period = extractStatementPeriod(text) ?? extractHeadingRange(text);
     const periodStart = period?.start ?? null;
     const periodEnd = period?.end ?? null;
     const headerYear = extractHeaderYear(text);
 
-    const { openingCents, closingCents } = this.extractBalances(text);
+    const { openingCents, closingCents: printedClosing } = this.extractBalances(text);
     const columns = detectAmountColumns(text);
-    const observations = this.parseRows(
+    const { observations, running } = this.parseRows(
       text,
       accountHint,
       periodStart,
@@ -83,6 +83,7 @@ export class Ocbc360Adapter implements Adapter {
       columns
     );
 
+    const closingCents = printedClosing ?? this.closingFromTotals(text, openingCents, running);
     let statementPeriod: StatementPeriod | undefined;
     if (openingCents !== null && closingCents !== null) {
       statementPeriod = {
@@ -107,6 +108,18 @@ export class Ocbc360Adapter implements Adapter {
     return { openingCents, closingCents };
   }
 
+  /**
+   * A page break can separate the closing label from its figure. The last row's running balance is the
+   * closing balance, but only when the printed totals agree that no row was missed.
+   */
+  private closingFromTotals(text: string, openingCents: number | null, running: number | null): number | null {
+    if (openingCents === null || running === null) return null;
+    const line = text.split(/\r?\n/).find((l) => /Total Withdrawals\/Deposits/i.test(l));
+    const totals = line ? extractMoneyTokens(line) : [];
+    if (totals.length !== 2) return null;
+    return openingCents - totals[0]!.cents + totals[1]!.cents === running ? running : null;
+  }
+
   private parseRows(
     text: string,
     accountHint: string,
@@ -115,7 +128,7 @@ export class Ocbc360Adapter implements Adapter {
     headerYear: number | undefined,
     openingCents: number | null,
     columns: AmountColumns | null
-  ): ParsedObservation[] {
+  ): { observations: ParsedObservation[]; running: number | null } {
     const lines = text.split(/\r?\n/);
     const observations: ParsedObservation[] = [];
     let running = openingCents;
@@ -159,7 +172,7 @@ export class Ocbc360Adapter implements Adapter {
       });
     }
 
-    return observations;
+    return { observations, running };
   }
 
   private matchRow(line: string): BankRow | null {

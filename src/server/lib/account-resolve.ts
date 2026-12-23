@@ -49,7 +49,18 @@ export function findAccountIdByAlias(accounts: AccountRow[], hint: string): stri
     }
   }
 
-  return null;
+  return findAccountIdByEnding(accounts, hint);
+}
+
+/** Alerts mask an account number to its last digits. They name an account only when exactly one ends that way. */
+function findAccountIdByEnding(accounts: AccountRow[], hint: string): string | null {
+  const ending = hint.match(/^acct-(\d{4,})$/)?.[1];
+  if (!ending) return null;
+  const matches = accounts.filter((account) => parseAliases(account.aliases).some((alias) => {
+    const number = alias.replace(/^acct-/, '').replace(/[\s-]/g, '');
+    return /^\d{6,}$/.test(number) && number.endsWith(ending);
+  }));
+  return matches.length === 1 ? matches[0]!.id : null;
 }
 
 export interface AccountMappingLike {

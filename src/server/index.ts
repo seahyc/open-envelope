@@ -10,6 +10,7 @@ import { ReconciliationService } from './services/reconciliation-service.js';
 import { OnboardingService } from './services/onboarding-service.js';
 import { ReviewService } from './services/review-service.js';
 import { seedUiFixtures } from './services/ui-seed.js';
+import { isRedacted, supersedeAlert } from './services/superseded-alert.js';
 import { CfoService } from './services/cfo-service.js';
 import { registerCfoRoutes } from './routes/cfo.js';
 import { loadConfig } from './lib/config.js';
@@ -22,8 +23,7 @@ import { PipelineService } from './services/pipeline-service.js';
 import { buildPipelineGraphPayload } from './pipeline/graph.js';
 import { LLMProvider } from './lib/llm-provider.js';
 import { LLMTriageService } from './services/llm-triage-service.js';
-import { readFileSync, existsSync } from 'fs';
-import { parse as parseYaml } from 'yaml';
+import { loadAccountMappings } from './lib/account-mappings.js';
 import crypto from 'crypto';
 import { contextFlag } from './lib/context-flags.js';
 import { LocationIngestService } from './services/context/location-ingest.js';
@@ -35,6 +35,7 @@ import { PushService, webPushEnabled } from './services/push-service.js';
 import { authorizeEmailIngest } from './lib/email-hmac.js';
 import { parseGmailForwardingVerify } from './services/context/gmail-verify.js';
 import { resolveEmailAlert } from './services/email-alert-ingest.js';
+import { hintForDomain, senderDomain } from './adapters/singapore/bank-alert-extract.js';
 import { SenderParserService } from './services/sender-parsers/service.js';
 import { ConnectionsService } from './services/context/connections-service.js';
 import { registerConnectionRoutes, registerOrdersIngestRoute } from './routes/connections.js';
@@ -67,29 +68,6 @@ import {
 } from './services/auth-service.js';
 import { exchangeGoogleCode, googleAuthorizeUrl } from './lib/google-oauth.js';
 import { financeSharedWith, householdAccess, isFinancePath, isOwnerOnlyPath, ownerOfHousehold, setFinanceShared } from './lib/privacy.js';
-
-interface AccountMapping {
-  folderPattern?: string;
-  accountHint?: string;
-  accountAlias: string;
-  accountId?: string;
-}
-
-function loadAccountMappings(path: string = process.env.ACCOUNTS_CONFIG || 'accounts.yaml'): AccountMapping[] {
-  if (!existsSync(path)) {
-    logger.warn(`accounts.yaml not found at ${path}`);
-    return [];
-  }
-  
-  try {
-    const content = readFileSync(path, 'utf-8');
-    const parsed = parseYaml(content) as { accounts?: AccountMapping[] };
-    return parsed?.accounts || [];
-  } catch (error) {
-    logger.error('Failed to load accounts.yaml', { error: error instanceof Error ? error.message : String(error) });
-    return [];
-  }
-}
 
 const config = loadConfig();
 assertProductionAuthConfig({
@@ -139,7 +117,7 @@ if (config.authMode === 'header' && config.appMode !== 'hosted') {
 }
 const authService = new AuthService(db);
 const reviewService = new ReviewService(db, pipelineService.categoriser);
-const cfoService = new CfoService(db, Date.now, documentStore);
+const cfoService = new CfoService(db);
 const locationIngest = new LocationIngestService(db);
 const calendarPoll = new CalendarPollService(db);
 const triangulate = pipelineService.triangulate;
@@ -178,7 +156,7 @@ phoneService.homeFor = (memberId) => agentRead.homeFor(memberId);
 phoneService.money = (householdId) => {
   const { flow, runway, currency, places } = cfoService.snapshot(householdId);
   const month = flow.months.at(-1);
-  if (!month) return null;
+  if (!month || !flow.complete) return null;
   const latest = places.reduce((at, place) => Math.max(at, place.latestTransactionAt ?? 0), 0);
   return {
     month: month.month, spentCents: month.outCents, inCents: month.inCents, currency,
@@ -284,7 +262,8 @@ async function persistResolvedEmail(
       crypto.randomBytes(8).toString('hex'),
       hh(),
       documentHash,
-      'unparsed_alert',
+      // A shop's email that did not parse helps draft a parser; it is not a question for the owner.
+      hintForDomain(senderDomain(from)) ? 'unparsed_alert' : 'unparsed_receipt',
       JSON.stringify({
         from,
         subject,
@@ -1145,11 +1124,17 @@ async function ingestRawEmail(rawEmail: Buffer, memberId: string | null): Promis
   const messageId = messageIdMatch ? messageIdMatch[1]!.trim() : null;
 
   if (messageId) {
-    const existing = db
+    const copies = db
       .prepare('SELECT hash FROM raw_documents WHERE filename = ?')
-      .get(`email_${messageId}`) as { hash: string } | undefined;
+      .all(`email_${messageId}`) as Array<{ hash: string }>;
 
-    if (existing) {
+    // One feed masks numbers it takes for one-time codes, card endings among them. The unmasked copy
+    // of the same email then replaces what was read from the masked one.
+    const better = copies.length > 0 && !isRedacted(emailText)
+      && (await Promise.all(copies.map((copy) => documentStore.retrieve(copy.hash).then((raw) => isRedacted(raw.toString('utf-8')), () => false)))).every(Boolean);
+    if (better) {
+      for (const copy of copies) supersedeAlert(db, copy.hash);
+    } else if (copies.length > 0) {
       logger.info('Email already ingested', { messageId });
       return { success: true, status: 'duplicate', messageId };
     }

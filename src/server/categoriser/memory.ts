@@ -21,6 +21,7 @@ export interface MemoryCounts {
 
 const HIGH_AGREEMENT = 0.8;
 export const MIN_MEMORY_COUNT = 3;
+const MIN_SHORT_KEY = 4;
 
 export function memoryConfidence(hit: Pick<MemoryHit, 'agreement' | 'total'>): number {
   return hit.agreement * Math.min(1, hit.total / MIN_MEMORY_COUNT);
@@ -83,6 +84,8 @@ export class MerchantMemory {
     if (exact) return exact;
     const tokens = meaningfulTokens(normalized);
     for (const token of tokens) {
+      // A three-letter word ("AIR", "BAR") says too little about who was paid.
+      if (token.length < MIN_SHORT_KEY) continue;
       const shortHit = this.bestForKey(token, 'short-key');
       if (shortHit) return shortHit;
     }

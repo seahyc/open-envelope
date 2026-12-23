@@ -2,8 +2,8 @@ import type { CfoPlace, CfoSnapshot } from '../server/services/cfo-service';
 import { formatDollars, formatMonth } from './format';
 
 export interface MissingInputsView {
-  places: Array<Pick<CfoPlace, 'name' | 'source' | 'kind' | 'balanceCents' | 'status' | 'missingMonths'>>;
-  netWorth: Pick<CfoSnapshot['netWorth'], 'missing' | 'behind'>;
+  places: Array<Pick<CfoPlace, 'name' | 'source' | 'kind' | 'balanceCents' | 'status' | 'missingMonths' | 'unreconciledMonths'>>;
+  netWorth: Pick<CfoSnapshot['netWorth'], 'missing' | 'behind' | 'unlisted'>;
   flow: Pick<CfoSnapshot['flow'], 'basis' | 'current' | 'leavesOut' | 'savingsRate' | 'monthlyInCents' | 'unsortedInCents' | 'unsortedShare'>;
 }
 
@@ -30,15 +30,18 @@ export function missingInputs(cfo: MissingInputsView): string[] {
     if (place.source === 'statements' && place.missingMonths.length > 0) {
       lines.push(`Missing statements for ${place.name}: ${monthRange(place.missingMonths)}.`);
     }
+    if (place.unreconciledMonths.length > 0) {
+      lines.push(`The ${place.name} statement for ${monthRange(place.unreconciledMonths)} does not add up, so no figure uses it.`);
+    }
   }
   if (flow.basis.length > 0 && !flow.current) {
-    lines.push(`Newer months are incomplete; income, spending and savings rate stop at ${formatMonth(flow.basis[flow.basis.length - 1]!)}.`);
+    lines.push(`Income and spending stop at ${formatMonth(flow.basis[flow.basis.length - 1]!)}, so there is no savings rate yet.`);
   }
   if (flow.leavesOut.length > 0) {
     lines.push(`Not in income or spending (no statements here): ${listNames(flow.leavesOut)}.`);
   }
   if (flow.basis.length > 0 && flow.monthlyInCents === 0) {
-    lines.push('No income is recorded in the complete months, so the savings rate cannot be worked out.');
+    lines.push('No income is recorded in the latest complete months, so the savings rate cannot be worked out.');
   }
   if (flow.unsortedInCents > 0) {
     lines.push(`${formatDollars(flow.unsortedInCents)} came in with no category and is not counted as income.`);
@@ -51,6 +54,9 @@ export function missingInputs(cfo: MissingInputsView): string[] {
   }
   if (cfo.netWorth.behind.length > 0) {
     lines.push(`Balances getting old: ${listNames(cfo.netWorth.behind)}.`);
+  }
+  for (const line of cfo.netWorth.unlisted) {
+    lines.push(`Net worth has nothing for ${line}.`);
   }
   return lines;
 }

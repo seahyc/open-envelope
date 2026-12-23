@@ -72,7 +72,23 @@ export function isLayoutNoiseLine(line: string): boolean {
     /www\.(ocbc|dbs|posb)\./i.test(t) ||
     /^member of (ocbc|dbs)/i.test(t) ||
     /^important notes?/i.test(t) ||
-    /^please note/i.test(t)
+    /^please note/i.test(t) ||
+    isPageFurniture(t)
+  );
+}
+
+/** Letterhead and footers a bank prints on every page. A row that crosses a page picked them up. */
+export function isPageFurniture(text: string): boolean {
+  const t = text.trim();
+  return (
+    /^oversea-chinese banking corporation limited$/i.test(t) ||
+    /^co\.? reg\.? no\.?/i.test(t) ||
+    /^65 chulia street/i.test(t) ||
+    /^singapore \d{6}$/i.test(t) ||
+    /^(?:\d\s+){3,}\d$/.test(t) ||
+    /^investment value as of this month/i.test(t) ||
+    /^-{5,}/.test(t) ||
+    /^HCBS\S*\(/i.test(t)
   );
 }
 
@@ -199,6 +215,13 @@ export function collectContinuation(
       i += 1;
       continue;
     }
+    // The page ends here: what follows is the next page's letterhead and the holder's name and address.
+    // A row still without its amount carries on after that, so it reads on.
+    if (/^\s*(?:deposit insurance scheme|ocbc bank\b|65 chulia street)/i.test(line)) {
+      if ([lines[startIndex - 1] ?? '', ...parts].some((text) => extractMoneyTokens(text).length > 0)) break;
+      i += 1;
+      continue;
+    }
     if (isLayoutNoiseLine(line)) {
       i += 1;
       continue;
@@ -207,6 +230,8 @@ export function collectContinuation(
     if (isNonTransactionLabel(line) || isOpeningBalanceLabel(line) || isClosingBalanceLabel(line)) {
       break;
     }
+    // What follows this heading is a table of holdings, not the row's description.
+    if (/^\s*investment value as of/i.test(line)) break;
     parts.push(line.trim());
     taken += 1;
     i += 1;

@@ -144,7 +144,7 @@ export function AccountsView({
                   <td>{account.name}</td>
                   <td>{JSON.parse(account.aliases).join(', ')}</td>
                   <td style={{ textTransform: 'capitalize' }}>{account.account_group}</td>
-                  <td>{new Date(account.created_at).toLocaleDateString()}</td>
+                  <td>{new Date(account.created_at).toLocaleDateString('en-SG', { timeZone: 'Asia/Singapore' })}</td>
                 </tr>
               ))}
             </tbody>

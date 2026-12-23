@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, ApiClientError } from '../api';
 import { formatDollars, formatMonth, formatShortDate } from '../format';
 import { missingInputs, oneOffMonths } from '../cfo-display';
-import type { BalanceSuggestion, CfoPlace, CfoSnapshot } from '../../server/services/cfo-service';
+import type { CfoPlace, CfoSnapshot } from '../../server/services/cfo-service';
 
 const KIND_LABEL: Record<CfoPlace['kind'], string> = {
   cash: 'Cash',
@@ -14,6 +14,11 @@ const KIND_LABEL: Record<CfoPlace['kind'], string> = {
 };
 const KIND_ORDER: Array<CfoPlace['kind']> = ['cash', 'card', 'invested', 'retirement', 'property', 'debt'];
 const CHART_H = 120;
+const ACT_LABEL: Partial<Record<CfoSnapshot['action']['kind'], string>> = {
+  'add-statements': 'add statements',
+  'enter-balances': 'enter balances',
+  'add-place': 'go to places',
+};
 
 interface HomeViewProps {
   onImport: () => void;
@@ -60,7 +65,6 @@ export function HomeView({ onImport }: HomeViewProps) {
   const act = () => {
     if (action.kind === 'add-statements') return onImport();
     if (action.kind === 'enter-balances') return setEntryOpen(true);
-    setOpen(action.placeIds[0] ?? null);
     places.current?.scrollIntoView({ block: 'start' });
   };
   const basis = flow.basis.length ? spanOf(flow.basis) : null;
@@ -69,14 +73,14 @@ export function HomeView({ onImport }: HomeViewProps) {
     <div className="cfo" data-testid="home-shell">
       {entryOpen ? <BalanceEntry cfo={cfo} onCfo={setCfo} onClose={() => setEntryOpen(false)} /> : null}
       <section className="cfo-hero" data-testid="home-networth">
-        <div className="kicker">{netWorth.complete ? 'Net worth' : 'Net worth, so far'}</div>
+        <div className="kicker">Net worth</div>
         <div className="cfo-big">{netWorth.cents === null ? 'Not known yet' : formatDollars(netWorth.cents)}</div>
         {cfo.places.length > 0 ? (
           <p className="home-muted">
             {netWorth.complete
               ? `All ${cfo.places.length} places counted`
-              : `Partial: ${netWorth.countedPlaces} of ${cfo.places.length} places counted`}
-            {netWorth.oldestAsOf ? `. Oldest balance ${formatShortDate(netWorth.oldestAsOf)}` : ''}
+              : `Shown once every place has a recent balance: ${cfo.places.filter((p) => p.status === 'current').length} of ${cfo.places.length} do`}
+            {netWorth.complete && netWorth.oldestAsOf ? `. Oldest balance ${formatShortDate(netWorth.oldestAsOf)}` : ''}
           </p>
         ) : null}
       </section>
@@ -90,10 +94,8 @@ export function HomeView({ onImport }: HomeViewProps) {
         <div className="kicker">Step {stage.index + 1} of {stage.of}: {stage.label}</div>
         <h2>{action.title}</h2>
         <p>{action.evidence}</p>
-        {action.kind === 'add-statements' || action.kind === 'enter-balances' ? (
-          <button type="button" className="btn" onClick={act} data-testid="home-act">
-            {action.kind === 'add-statements' ? 'add statements' : 'enter balances'}
-          </button>
+        {ACT_LABEL[action.kind] ? (
+          <button type="button" className="btn" onClick={act} data-testid="home-act">{ACT_LABEL[action.kind]}</button>
         ) : null}
       </section>
 
@@ -111,23 +113,20 @@ export function HomeView({ onImport }: HomeViewProps) {
           label="You keep"
           value={flow.savingsRate === null ? null : `${Math.round(flow.savingsRate * 100)}%`}
           note={flow.savingsRate === null
-            ? (missing.length > 0 ? 'Not enough complete input yet; see what’s missing above' : 'Needs a complete month with income')
+            ? 'Waits for what’s missing above'
             : `of income, ${basis}${flow.oneOffCents > 0 ? `, before ${formatDollars(flow.oneOffCents)} of one-off costs` : ''}`}
-          warn={flow.savingsRate !== null && !flow.current ? 'Newer months incomplete' : null}
         />
         <Fact
           label="Runway"
           value={runway.months === null ? null : `${runway.months.toFixed(1)} mo`}
-          note={runway.months === null ? 'Needs cash and spending' : 'of everyday spending held in cash'}
-          warn={runway.months !== null && !runway.complete ? 'From older or partial data' : null}
+          note={runway.months === null ? 'Waits for recent cash balances and complete spending' : 'of everyday spending held in cash'}
         />
         <Fact
           label="Freedom"
           value={freedom.progress === null ? null : `${Math.floor(freedom.progress * 100)}%`}
           note={freedom.targetCents === null
-            ? 'Needs a complete month'
+            ? 'Waits for complete spending'
             : `of ${formatDollars(freedom.targetCents)}${freedom.yearsLeft !== null ? `, about ${freedom.yearsLeft} years left` : ''}`}
-          warn={freedom.progress !== null && !freedom.complete ? 'Some places not counted' : null}
         />
       </section>
 
@@ -183,13 +182,12 @@ function spanOf(months: string[]): string {
   return first === last ? first : `${first} to ${last}`;
 }
 
-function Fact({ label, value, note, warn }: { label: string; value: string | null; note: string; warn: string | null }) {
+function Fact({ label, value, note }: { label: string; value: string | null; note: string }) {
   return (
     <div className="cfo-fact">
       <div className="kicker">{label}</div>
       <div className="cfo-fact-value">{value ?? '—'}</div>
       <p className="home-muted">{note}</p>
-      {warn ? <p className="cfo-warn">△ {warn}</p> : null}
     </div>
   );
 }
@@ -206,6 +204,7 @@ function MonthChart({ flow }: { flow: CfoSnapshot['flow'] }) {
   return (
     <section className="cfo-months" data-testid="home-months">
       <h2>In and out</h2>
+      <p className="home-muted">{flow.accounts.join(', ')} only, months proved by statements.</p>
       <div className="cfo-legend">
         <span><i className="in" /> In {formatDollars(shown.inCents)}</span>
         <span><i className="out" /> Out {formatDollars(shown.outCents)}</span>
@@ -242,7 +241,7 @@ function MonthChart({ flow }: { flow: CfoSnapshot['flow'] }) {
         <p className="home-muted">{Math.round(flow.unsortedShare * 100)}% of recent spending has no category yet. It is counted as spending.</p>
       ) : null}
       {flow.unsortedInCents > 0 ? (
-        <p className="home-muted">{formatDollars(flow.unsortedInCents)} came in with no category. It is not counted as income.</p>
+        <p className="home-muted">{formatDollars(flow.unsortedInCents)} came in with no category, over {spanOf(flow.basis)}. It is not counted as income.</p>
       ) : null}
     </section>
   );
@@ -254,7 +253,11 @@ function PlaceRow({ place, open, onToggle, onSaved }: {
   onToggle: () => void;
   onSaved: (next: CfoSnapshot) => void;
 }) {
-  const note = place.missingMonths.length > 0
+  const note = place.unreconciledMonths.length > 0
+    ? `Statement for ${spanOf(place.unreconciledMonths)} does not add up, so it is left out`
+    : place.missingMonths.length > 0 && place.asOf !== null
+      ? `As of ${formatShortDate(place.asOf)}. Missing ${spanOf(place.missingMonths)}`
+    : place.missingMonths.length > 0
     ? `Missing ${spanOf(place.missingMonths)}`
     : place.balanceCents === null
       ? place.lastNoticeAt ? `Statement ready ${formatShortDate(place.lastNoticeAt)}` : 'No balance yet'
@@ -363,56 +366,25 @@ function BalanceEntry({ cfo, onCfo, onClose }: {
       .map((place) => ({ id: place.id, name: place.name, kind: place.kind, balanceCents: place.balanceCents, asOf: place.asOf }));
   });
   const [index, setIndex] = useState(0);
-  const [suggestions, setSuggestions] = useState<Record<string, BalanceSuggestion>>({});
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(sgToday());
-  const [found, setFound] = useState<BalanceSuggestion | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const touched = useRef(false);
   const lastId = useRef<string | null>(null);
   const current = queue[index] ?? null;
 
   useEffect(() => {
-    let live = true;
-    api<{ suggestions: BalanceSuggestion[] }>('/api/cfo/balance-suggestions')
-      .then((result) => {
-        if (live) setSuggestions(Object.fromEntries(result.suggestions.map((row) => [row.placeId, row])));
-      })
-      .catch(() => undefined);
-    return () => { live = false; };
-  }, []);
-
-  useEffect(() => {
     if (!current || lastId.current === current.id) return;
     lastId.current = current.id;
-    touched.current = false;
-    const suggestion = suggestions[current.id];
-    if (suggestion) {
-      setAmount((suggestion.amountCents / 100).toFixed(2));
-      setDate(sgDateInput(suggestion.asOf));
-      setFound(suggestion);
-    } else if (current.balanceCents !== null) {
-      setFound(null);
+    if (current.balanceCents !== null) {
       setAmount((current.balanceCents / 100).toFixed(2));
       setDate(current.asOf ? sgDateInput(current.asOf) : sgToday());
     } else {
-      setFound(null);
       setAmount('');
       setDate(sgToday());
     }
     setProblem(null);
-  }, [current, suggestions]);
-
-  useEffect(() => {
-    if (!current) return;
-    const suggestion = suggestions[current.id];
-    if (suggestion && !touched.current && lastId.current === current.id) {
-      setAmount((suggestion.amountCents / 100).toFixed(2));
-      setDate(sgDateInput(suggestion.asOf));
-      setFound(suggestion);
-    }
-  }, [suggestions, current]);
+  }, [current]);
 
   async function saveBalance(mode: 'balance' | 'close') {
     if (!current) return;
@@ -485,9 +457,6 @@ function BalanceEntry({ cfo, onCfo, onClose }: {
                     </div>
                     {active ? (
                       <>
-                        {found ? (
-                          <p className="balance-found" data-testid="balance-found">{found.label} · {found.evidence}</p>
-                        ) : null}
                         <form className="cfo-form" onSubmit={(event) => { event.preventDefault(); void saveBalance('balance'); }}>
                           <label>
                             {item.kind === 'debt' ? 'Amount owed, S$' : 'Balance, S$'}
@@ -495,7 +464,7 @@ function BalanceEntry({ cfo, onCfo, onClose }: {
                               autoFocus
                               inputMode="decimal"
                               value={amount}
-                              onChange={(event) => { touched.current = true; setAmount(event.target.value); }}
+                              onChange={(event) => setAmount(event.target.value)}
                               data-testid="balance-amount"
                             />
                           </label>
@@ -506,7 +475,7 @@ function BalanceEntry({ cfo, onCfo, onClose }: {
                               value={date}
                               max={sgToday()}
                               required
-                              onChange={(event) => { touched.current = true; setDate(event.target.value); }}
+                              onChange={(event) => setDate(event.target.value)}
                               data-testid="balance-date"
                             />
                           </label>

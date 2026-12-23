@@ -66,7 +66,7 @@ export class SenderParserService {
   async queuedSamples(): Promise<Map<string, QueuedSample[]>> {
     const rows = this.db.prepare(`
       SELECT id, document_hash FROM review_queue
-      WHERE household_id = ? AND reason = 'unparsed_alert' AND resolved = 0 AND document_hash IS NOT NULL
+      WHERE household_id = ? AND reason IN ('unparsed_alert', 'unparsed_receipt') AND resolved = 0 AND document_hash IS NOT NULL
       ORDER BY created_at, rowid
     `).all(hh()) as Array<{ id: string; document_hash: string }>;
     const bySender = new Map<string, QueuedSample[]>();

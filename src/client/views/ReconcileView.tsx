@@ -1,26 +1,16 @@
 import { useState, useEffect } from 'react';
 import { api } from '../api';
+import type { StatementPeriod } from '../../shared/types';
 
 interface Account {
   id: string;
   name: string;
 }
 
-interface StatementPeriod {
-  id: string;
-  start_date: number;
-  end_date: number;
-  opening_balance_cents: number;
-  closing_balance_cents: number;
-  reconciled_at: number | null;
-  discrepancy_cents: number | null;
-}
-
 export function ReconcileView() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [periods, setPeriods] = useState<StatementPeriod[]>([]);
-  const [showNewPeriodForm, setShowNewPeriodForm] = useState(false);
 
   useEffect(() => {
     loadAccounts();
@@ -44,11 +34,12 @@ export function ReconcileView() {
 
   function formatAmount(cents: number): string {
     const dollars = Math.abs(cents) / 100;
-    return `$${dollars.toFixed(2)}`;
+    return `${cents < 0 ? '-' : ''}$${dollars.toFixed(2)}`;
   }
 
   function formatDate(timestamp: number): string {
-    return new Date(timestamp).toLocaleDateString('en-US', {
+    return new Date(timestamp).toLocaleDateString('en-SG', {
+      timeZone: 'Asia/Singapore',
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -60,7 +51,7 @@ export function ReconcileView() {
       <div className="card">
         <h2>Reconcile</h2>
         <p style={{ color: 'var(--color-text-dim)', marginBottom: '1.5rem' }}>
-          Match your statement balance to transactions and mark them as reconciled.
+          Each statement's opening balance plus its lines must equal its closing balance. One that does not is left out of every figure.
         </p>
 
         <div style={{ marginBottom: '1.5rem' }}>
@@ -85,17 +76,11 @@ export function ReconcileView() {
           <>
             <div style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <h3>Statement Periods</h3>
-              <button 
-                className="btn btn-secondary"
-                onClick={() => setShowNewPeriodForm(!showNewPeriodForm)}
-              >
-                {showNewPeriodForm ? 'Cancel' : 'New Period'}
-              </button>
             </div>
 
             {periods.length === 0 ? (
               <div className="empty-state">
-                <p>No statement periods yet. Add your first statement period to start reconciling.</p>
+                <p>No statement periods yet. Import a statement to see it checked here.</p>
               </div>
             ) : (
               <table className="table">
@@ -112,23 +97,25 @@ export function ReconcileView() {
                   {periods.map((period) => (
                     <tr key={period.id}>
                       <td>
-                        {formatDate(period.start_date)} - {formatDate(period.end_date)}
+                        {formatDate(period.startDate)} - {formatDate(period.endDate)}
                       </td>
-                      <td>{formatAmount(period.opening_balance_cents)}</td>
-                      <td>{formatAmount(period.closing_balance_cents)}</td>
+                      <td>{formatAmount(period.openingBalanceCents)}</td>
+                      <td>{formatAmount(period.closingBalanceCents)}</td>
                       <td>
-                        {period.reconciled_at ? (
-                          <span className="badge badge-reconciled">Reconciled</span>
+                        {period.status === 'unbalanced' ? (
+                          <span className="badge badge-pending">Does not add up</span>
+                        ) : period.reconciledAt ? (
+                          <span className="badge badge-reconciled">Adds up</span>
                         ) : (
                           <span className="badge badge-pending">Pending</span>
                         )}
                       </td>
                       <td>
-                        {period.discrepancy_cents !== null && period.discrepancy_cents !== 0 ? (
+                        {period.discrepancyCents ? (
                           <span style={{ color: 'var(--color-danger)', fontWeight: '600' }}>
-                            {formatAmount(period.discrepancy_cents)}
+                            {formatAmount(period.discrepancyCents)}
                           </span>
-                        ) : period.reconciled_at ? (
+                        ) : period.reconciledAt ? (
                           <span style={{ color: 'var(--color-success)' }}>Match</span>
                         ) : (
                           '-'

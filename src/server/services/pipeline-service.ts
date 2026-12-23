@@ -15,6 +15,7 @@ import { hh } from '../lib/tenancy.js';
 import { CategoriserService } from '../categoriser/service.js';
 import { createCategoriserProvider, providerConfigFromEnv } from '../categoriser/providers.js';
 import { ReconciliationService } from './reconciliation-service.js';
+import { SettlementService } from './settlement-service.js';
 import { TransferService } from './transfer-service.js';
 import {
   enrichmentServiceFromEnv,
@@ -88,6 +89,11 @@ export function isReceiptAdapter(adapterName: string): boolean {
   return adapterName.startsWith('sender:');
 }
 
+/** Each bus or train tap makes the bank check the card with S$0.10. The fares are billed later, as one amount. */
+export function isTransitHold(merchant: string, amountCents: number): boolean {
+  return amountCents === -10 && /\bBUS\s*\/\s*MRT\b/i.test(merchant);
+}
+
 function alertChannel(adapterName: string): 'sms' | 'email' {
   return adapterName.startsWith('sms-') ? 'sms' : 'email';
 }
@@ -117,6 +123,7 @@ export class PipelineService {
   readonly recorder: PipelineRecorder;
   readonly categoriser: CategoriserService;
   private reconciliationService: ReconciliationService;
+  private settlement: SettlementService;
   private transferService: TransferService;
   private enrichment: MerchantEnrichmentService;
   readonly triangulate: TriangulateService;
@@ -138,6 +145,7 @@ export class PipelineService {
       provider: createCategoriserProvider(process.env.CATEGORISER_PROVIDER || 'none', providerConfigFromEnv()),
     });
     this.reconciliationService = new ReconciliationService(db, accountMappings);
+    this.settlement = new SettlementService(db);
     this.transferService = new TransferService(db);
     this.enrichment = enrichmentServiceFromEnv(db);
     this.triangulate = new TriangulateService(db);
@@ -282,6 +290,7 @@ export class PipelineService {
         for (const obs of state.observations) {
           const accountId = await this.resolveAccount(obs.account_hint, state.documentHash);
           if (accountId) resolved += 1;
+          else if (isReceiptAdapter(obs.adapter_name)) continue;
           else flagged += 1;
         }
         return stageResult(state, {
@@ -298,6 +307,11 @@ export class PipelineService {
         let unmatched = 0;
         for (const obs of state.observations) {
           const accountId = await this.resolveAccount(obs.account_hint, state.documentHash);
+
+          if (!accountId && isReceiptAdapter(obs.adapter_name)) {
+            // A shop's receipt rarely names the card, and can be for someone else's. It stays as evidence.
+            continue;
+          }
 
           if (!accountId) {
             state.result.errors.push(`Unmatched account hint: ${obs.account_hint}`);
@@ -344,6 +358,9 @@ export class PipelineService {
         });
       }),
       defineStage(stageMeta('reconcile'), async (state) => {
+        for (const accountId of this.accountsOf(state.observations, state.documentHash)) this.settlement.settle(accountId);
+        const exists = this.db.prepare('SELECT 1 FROM transactions WHERE id = ?');
+        state.matchedTxIds = state.matchedTxIds.filter((id) => exists.get(id) !== undefined);
         const flagged = await this.updateStatementPeriods(state.documentHash);
         const periods = this.db.prepare(
           'SELECT COUNT(*) as count FROM statement_periods WHERE document_hash = ?'
@@ -429,6 +446,11 @@ export class PipelineService {
     });
   }
 
+  private accountsOf(observations: ObservationRow[], documentHash: string): Set<string> {
+    const hints = new Set(observations.map((obs) => obs.account_hint));
+    return new Set([...hints].map((hint) => this.resolveAccountForHint(hint, documentHash)).filter((id): id is string => id !== null));
+  }
+
   resolveAccountForHint(accountHint: string, documentHash?: string): string | null {
     const accounts = this.db.prepare('SELECT id, name, aliases FROM accounts WHERE household_id = ?').all(hh()) as Array<{
       id: string;
@@ -460,6 +482,9 @@ export class PipelineService {
     adapterName: string
   ): Promise<{ transactionId: string | null; created: boolean; merged: boolean }> {
     const isStatement = obs.is_statement === 1;
+    if (!isStatement && isTransitHold(obs.merchant_text, obs.amount_cents)) {
+      return { transactionId: null, created: false, merged: false };
+    }
     const isAlertAdapter = !isStatement && (adapterName.startsWith('email-') || adapterName.includes('alert'));
     
     if (isAlertAdapter) {
@@ -560,7 +585,8 @@ export class PipelineService {
       return candidate.merchant_text.includes(merchantPrefix) || merchantsCompatible(obs.merchant_text, candidate.merchant_text);
     });
 
-    if (filteredCandidates.length > 1) {
+    // A statement line always counts, or its statement cannot add up. Any of the matching alerts will do.
+    if (filteredCandidates.length > 1 && !isStatement) {
       this.db.prepare(`
         INSERT INTO review_queue (id, household_id, observation_id, document_hash, reason, detail, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -613,10 +639,12 @@ export class PipelineService {
             UPDATE transactions 
             SET observation_ids = ?,
                 state = ?,
+                amount_cents = ?,
                 updated_at = ?
             WHERE id = ? AND household_id = ?
           `)
-          .run(JSON.stringify(observationIds), newState, Date.now(), existingTx.id, hh());
+          // The billed amount wins over the alert's, which can differ by a rounding or exchange rate.
+          .run(JSON.stringify(observationIds), newState, isStatement ? obs.amount_cents : existingTx.amount_cents, Date.now(), existingTx.id, hh());
 
         return { transactionId: existingTx.id, created: false, merged: true };
       }
@@ -705,6 +733,8 @@ export class PipelineService {
 
   private addToReviewQueue(observationId: string, reason: string, detail: string, documentHash?: string): void {
     try {
+      const asked = this.db.prepare('SELECT 1 FROM review_queue WHERE observation_id = ? AND reason = ? AND resolved = 0').get(observationId, reason);
+      if (asked) return;
       const id = crypto.randomBytes(8).toString('hex');
       this.db
         .prepare(`
