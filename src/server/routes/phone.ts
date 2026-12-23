@@ -17,6 +17,7 @@ import { HEALTH_MAX_BYTES, PHONE_MAX_BYTES, type PhoneResult, type PhoneService 
  *   PUT  /api/ingest/phone/sharing             change a switch, pause or resume
  *   GET  /api/ingest/phone/zones               places to geofence
  *   GET  /api/ingest/phone/today               the person's own day
+ *   GET  /api/ingest/phone/screens             what the app shows, and the oldest version allowed
  *
  * Assistant (`Authorization: Bearer agent.<name>.<secret>`, from PHONE_AGENTS):
  *   POST   /api/ingest/phone/agent/prompts       ask a question
@@ -111,6 +112,9 @@ export function registerPhoneRoutes(app: App, deps: { phone: PhoneService }): vo
     withDevice(c, (device, body) => phone.setSharing(device, body), true));
 
   app.get('/api/ingest/phone/today', (c) => withDevice(c, (device) => phone.today(device)));
+
+  app.get('/api/ingest/phone/screens', (c) => withDevice(c, (device) =>
+    phone.screens(device, { platform: c.req.query('platform'), version: c.req.query('version') })));
 
   app.get('/api/ingest/phone/zones', (c) => withDevice(c, (device) => phone.zones(device)));
 

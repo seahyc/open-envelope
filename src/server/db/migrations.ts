@@ -1123,6 +1123,16 @@ export const migrations: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_ledger_repairs_run ON ledger_repairs(run_id, seq);
     `,
   },
+  {
+    // One person can hold several phone credentials, each revoked on its own. The row stays,
+    // because stored points refer to the device that sent them.
+    version: 28,
+    name: 'device_revocation',
+    up: `
+      ALTER TABLE location_devices ADD COLUMN label TEXT;
+      ALTER TABLE location_devices ADD COLUMN revoked_at INTEGER;
+    `,
+  },
 ];
 
 export function runMigrations(

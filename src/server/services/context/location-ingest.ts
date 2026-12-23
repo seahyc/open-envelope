@@ -72,7 +72,7 @@ export class LocationIngestService {
     const basic = parseBasic(headers.authorization);
     if (!basic) return { status: 401 };
     const device = this.db.prepare(
-      'SELECT id, member_id, secret_salt, secret_hash FROM location_devices WHERE id = ?'
+      'SELECT id, member_id, secret_salt, secret_hash FROM location_devices WHERE id = ? AND revoked_at IS NULL'
     ).get(basic.user) as
       | { id: string; member_id: string; secret_salt: string; secret_hash: string }
       | undefined;

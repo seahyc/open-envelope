@@ -419,11 +419,14 @@ With `CONTEXT_PHONE=1` it also takes questions from assistants and sends back th
 | Phone | Basic, the location device's id and secret | `POST /api/ingest/phone/register` | APNs token, `production` or `sandbox`, bundle id, and a P-256 public key (X9.63, base64) |
 | Phone | same | `GET /api/ingest/phone/prompts` | Open questions |
 | Phone | same | `POST /api/ingest/phone/prompts/:id/answer` | `{"kind":"option","option":"yes"}`, `{"kind":"text","text":"..."}`, `{"kind":"never_here"}` or `{"kind":"dismissed"}` |
+| Phone | same | `GET /api/ingest/phone/screens?platform=&version=` | Screens, cards, order, labels and enabled features for this person, the minimum app version and whether this one must update |
 | Assistant | `Bearer agent.<name>.<secret>` from `PHONE_AGENTS` | `POST /api/ingest/phone/agent/prompts` | Ask: `body` (400 chars), optional `title`, up to 3 `options` (`{id,label}`), `allowText`, `place` (`{lat,lng,label}`), `priority` (`normal`/`time-sensitive`), `expiresInMinutes` (5-1440, default 240), `dedupeKey`, `requireUnlock` |
 | Assistant | same | `GET /api/ingest/phone/agent/prompts/:id` | The question and its answer |
 | Assistant | same | `GET /api/ingest/phone/agent/prompts?since=<ms>` | Its questions changed since then, for polling |
 | Assistant | same | `DELETE /api/ingest/phone/agent/prompts/:id` | Withdraw a question still open |
 | Assistant | same | `GET /api/ingest/phone/agent/context` | Last location point (battery, motion, visit edge), last place visit, push status, questions left today |
+
+Each person adds phones for themselves, signed in to the web app: `POST /api/connections/devices` (`{"label":"..."}`, the secret is returned once), `GET /api/connections/devices`, and `POST /api/connections/devices/:id/revoke` (their own; the household owner may revoke anyone's). Sharing switches and pause (`/api/ingest/phone/sharing`) change only with that person's phone credential, and a second household member shares nothing until they turn it on.
 
 Guard rails, all on the server:
 

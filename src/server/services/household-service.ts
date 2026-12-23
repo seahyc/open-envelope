@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { ownerOfHousehold } from '../lib/privacy.js';
 import { DEFAULT_HOUSEHOLD_ID, hh, TENANT_TABLES } from '../lib/tenancy.js';
 
 export interface HouseholdRow {
@@ -12,6 +13,15 @@ export interface HouseholdRow {
   updatedAt: number;
   deletedAt: number | null;
 }
+
+/** Rows about where one person is, what their body does and what their phone holds. */
+const PERSONAL_TABLES = new Set([
+  'location_devices', 'location_points', 'place_visits', 'personal_observations',
+  'member_calendar_feeds', 'calendar_events', 'push_subscriptions',
+  'phone_devices', 'phone_prompts', 'phone_quiet_places',
+  'fitness_sets', 'fitness_workouts', 'fitness_body_metrics', 'fitness_profile',
+  'fitness_gym_calibrations', 'fitness_plan_sessions',
+]);
 
 export class HouseholdService {
   constructor(private db: Database.Database) {}
@@ -67,6 +77,7 @@ export class HouseholdService {
     const household = this.db.prepare('SELECT * FROM households WHERE id = ?').all(id);
     tables.households = household as unknown[];
     tables.household_invites = this.db.prepare('SELECT * FROM household_invites WHERE household_id = ?').all(id) as unknown[];
+    const owner = ownerOfHousehold(this.db, id);
     for (const table of TENANT_TABLES) {
       const exists = this.db.prepare(
         "SELECT 1 as ok FROM sqlite_master WHERE type = 'table' AND name = ?"
@@ -74,7 +85,11 @@ export class HouseholdService {
       if (!exists) continue;
       const cols = (this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
       if (!cols.includes('household_id')) continue;
-      tables[table] = this.db.prepare(`SELECT * FROM ${table} WHERE household_id = ?`).all(id) as unknown[];
+      // The export is the owner's download; what another person's phone recorded is theirs alone.
+      const theirs = owner && PERSONAL_TABLES.has(table) && cols.includes('member_id');
+      tables[table] = this.db.prepare(
+        `SELECT * FROM ${table} WHERE household_id = ?${theirs ? ' AND member_id = ?' : ''}`,
+      ).all(...(theirs ? [id, owner.id] : [id])) as unknown[];
     }
     return { householdId: id, exportedAt: Date.now(), tables };
   }
