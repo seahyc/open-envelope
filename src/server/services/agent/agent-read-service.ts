@@ -4,6 +4,7 @@ import { logger } from '../../lib/logger.js';
 import { householdIdForMember } from '../../lib/member-identity.js';
 import { DEFAULT_HOUSEHOLD_ID } from '../../lib/tenancy.js';
 import { CfoService } from '../cfo-service.js';
+import { financeSharedWith } from '../../lib/privacy.js';
 import { haversineMeters } from '../context/place-visits.js';
 import { HOME_RADIUS_M, TRAVEL_RADIUS_M, isFresh, presenceFrom } from '../personal/presence.js';
 import { ObservationService } from '../personal/observations.js';
@@ -388,9 +389,17 @@ export class AgentReadService {
     };
   }
 
+  /** The owner's finance is visible to the owner and, once shared, to another member of the household. */
+  private canViewFinance(agent: ReadAgent): boolean {
+    return financeSharedWith(this.db, agent.householdId, agent.memberId);
+  }
+
   transactions(agent: ReadAgent, query: { days?: string; limit?: string }): ReadResult {
-    const all = agent.scopes.has('finance');
-    if (!all && !agent.scopes.has('shared-finance')) return { status: 403, body: { error: 'scope' } };
+    if (!agent.scopes.has('finance') && !agent.scopes.has('shared-finance')) return { status: 403, body: { error: 'scope' } };
+    const all = agent.scopes.has('finance') && this.canViewFinance(agent);
+    if (agent.scopes.has('finance') && !all && !agent.scopes.has('shared-finance')) {
+      return { status: 403, body: { error: 'not_shared' } };
+    }
     const days = clampInt(query.days, 7, 1, 366);
     const limit = clampInt(query.limit, 50, 1, 500);
     // Shared only: the owner's rules decide, per account, category, envelope or counterparty; no rule, nothing.
@@ -429,12 +438,16 @@ export class AgentReadService {
   /** The same facts the home screen shows. Read `complete` and `missing` before quoting a figure. */
   cfo(agent: ReadAgent): ReadResult {
     if (!agent.scopes.has('finance')) return { status: 403, body: { error: 'scope' } };
+    if (!this.canViewFinance(agent)) return { status: 403, body: { error: 'not_shared' } };
     return { status: 200, body: new CfoService(this.db, this.now).snapshot(agent.householdId) as unknown as Record<string, unknown> };
   }
 
   envelopes(agent: ReadAgent): ReadResult {
-    const all = agent.scopes.has('finance');
-    if (!all && !agent.scopes.has('shared-finance')) return { status: 403, body: { error: 'scope' } };
+    if (!agent.scopes.has('finance') && !agent.scopes.has('shared-finance')) return { status: 403, body: { error: 'scope' } };
+    const all = agent.scopes.has('finance') && this.canViewFinance(agent);
+    if (agent.scopes.has('finance') && !all && !agent.scopes.has('shared-finance')) {
+      return { status: 403, body: { error: 'not_shared' } };
+    }
     const owners = all ? [] : this.shared.envelopeOwners;
     if (!all && owners.length === 0) return { status: 200, body: { envelopes: [], shared: true } };
     const filter = all ? '' : ` AND lower(owner) IN (${owners.map(() => '?').join(',')})`;
