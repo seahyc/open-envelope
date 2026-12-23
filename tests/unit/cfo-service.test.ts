@@ -87,6 +87,12 @@ describe('CfoService', () => {
     expect(s.flow.months.at(-1)).toMatchObject({ outCents: 3_000_00, oneOffCents: 20_000_00 });
   });
 
+  it('does not let one large repayment make everyday spending look small', () => {
+    healthy();
+    tx('bank', '2026-06-12', 2_500_00, 'expenses.personal-expenses.housing', 'FRIEND PAID BACK');
+    expect(cfo.snapshot().flow).toMatchObject({ monthlyOutCents: 3_000_00, oneOffCents: -2_500_00 });
+  });
+
   it('counts rent as everyday spending because it comes back each month', () => {
     healthy();
     for (const month of ['04', '05', '06']) tx('bank', `2026-${month}-01`, -1_500_00, 'expenses.personal-expenses.housing', 'LANDLORD');
