@@ -79,6 +79,26 @@ describe('CfoService', () => {
     expect(s.flow.unsortedShare).toBeCloseTo(300 / 9300);
   });
 
+  it('keeps a one-off cost out of the averages and shows it beside them', () => {
+    healthy();
+    tx('bank', '2026-06-12', -20_000_00, 'expenses.personal-expenses.housing', 'RENOVATION CO');
+    const s = cfo.snapshot();
+    expect(s.flow).toMatchObject({ monthlyOutCents: 3_000_00, oneOffCents: 20_000_00, largestCategory: { label: 'food', share: 1 } });
+    expect(s.flow.months.at(-1)).toMatchObject({ outCents: 3_000_00, oneOffCents: 20_000_00 });
+  });
+
+  it('counts rent as everyday spending because it comes back each month', () => {
+    healthy();
+    for (const month of ['04', '05', '06']) tx('bank', `2026-${month}-01`, -1_500_00, 'expenses.personal-expenses.housing', 'LANDLORD');
+    expect(cfo.snapshot().flow).toMatchObject({ monthlyOutCents: 4_500_00, oneOffCents: 0 });
+  });
+
+  it('names cash places whose spending no month includes', () => {
+    healthy();
+    cfo.savePlace({ name: 'Wallet', kind: 'cash' });
+    expect(cfo.snapshot().flow.leavesOut).toEqual(['Wallet']);
+  });
+
   it('drops a month when one statement does not open where the last one closed', () => {
     account('bank', 'budget');
     statement('bank', '2026-04-01', '2026-04-30', 0, 100);

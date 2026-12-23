@@ -96,13 +96,13 @@ export function HomeView({ onImport }: HomeViewProps) {
         <Fact
           label="You keep"
           value={flow.savingsRate === null ? null : `${Math.round(flow.savingsRate * 100)}%`}
-          note={flow.savingsRate === null ? 'Needs a complete month with income' : `of income, ${basis}`}
+          note={flow.savingsRate === null ? 'Needs a complete month with income' : `of income, ${basis}${flow.oneOffCents > 0 ? `, before ${formatDollars(flow.oneOffCents)} of one-off costs` : ''}`}
           warn={flow.savingsRate !== null && !flow.current ? 'Newer months incomplete' : null}
         />
         <Fact
           label="Runway"
           value={runway.months === null ? null : `${runway.months.toFixed(1)} mo`}
-          note={runway.months === null ? 'Needs cash and spending' : 'of spending held in cash'}
+          note={runway.months === null ? 'Needs cash and spending' : 'of everyday spending held in cash'}
           warn={runway.months !== null && !runway.complete ? 'From older or partial data' : null}
         />
         <Fact
@@ -152,6 +152,7 @@ export function HomeView({ onImport }: HomeViewProps) {
         <ul>
           <li>A month counts only when every cash account and card has a statement proving it.</li>
           <li>You keep = (income less spending) divided by income, over the last three complete months. Transfers and money invested are not spending.</li>
+          <li>A payment above a fifth of a month’s income is a one-off cost unless the same payee is paid that much in three months. One-off costs are shown but kept out of the averages.</li>
           <li>Runway = cash less card balances, divided by average monthly spending.</li>
           {freedom.assumptions.map((line) => <li key={line}>{line}</li>)}
         </ul>
@@ -190,6 +191,7 @@ function MonthChart({ flow }: { flow: CfoSnapshot['flow'] }) {
       <div className="cfo-legend">
         <span><i className="in" /> In {formatDollars(shown.inCents)}</span>
         <span><i className="out" /> Out {formatDollars(shown.outCents)}</span>
+        {shown.oneOffCents > 0 ? <span className="home-muted">One-off {formatDollars(shown.oneOffCents)}, not charted</span> : null}
         <span className="home-muted">{formatMonth(shown.month)}</span>
       </div>
       <div className="cfo-bars">
@@ -211,6 +213,7 @@ function MonthChart({ flow }: { flow: CfoSnapshot['flow'] }) {
           </button>
         ))}
       </div>
+      {flow.leavesOut.length > 0 ? <p className="home-muted">Leaves out spending from {flow.leavesOut.join(' and ')}, which have no statements here.</p> : null}
       {flow.unsortedShare !== null && flow.unsortedShare >= 0.05 ? (
         <p className="home-muted">{Math.round(flow.unsortedShare * 100)}% of recent spending has no category yet. It is counted as spending.</p>
       ) : null}
