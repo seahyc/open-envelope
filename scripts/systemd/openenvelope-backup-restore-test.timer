@@ -1,0 +1,10 @@
+[Unit]
+Description=Monthly Open Envelope backup restore test
+
+[Timer]
+OnCalendar=*-*-01 04:40:00
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

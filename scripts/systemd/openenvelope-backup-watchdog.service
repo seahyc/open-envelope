@@ -1,0 +1,6 @@
+[Unit]
+Description=Check Open Envelope backups and restore test are fresh
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/openenvelope-backup watchdog

@@ -1,0 +1,8 @@
+[Unit]
+Description=Open Envelope monthly backup restore test
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/openenvelope-backup restore-test

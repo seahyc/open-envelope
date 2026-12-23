@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly Open Envelope off-server backup
+
+[Timer]
+OnCalendar=*-*-* 03:20:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
