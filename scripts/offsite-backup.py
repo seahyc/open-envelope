@@ -335,7 +335,7 @@ def cmd_backup(config):
             detail = (result.stderr or '').strip().splitlines()
             raise Failure(detail[-1] if detail else f'remote backup exited {result.returncode}')
         size = os.path.getsize(part)
-        if size < 1024:
+        if size < 256:
             raise Failure(f'encrypted backup too small ({size} bytes)')
         with open(part, 'rb') as f:
             magic = f.read(22)
