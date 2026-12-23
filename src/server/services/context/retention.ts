@@ -11,6 +11,11 @@ export function purgeOldLocationPoints(db: Database.Database, now = Date.now()):
   return result.changes;
 }
 
+/**
+ * Drops the mail log rows after 30 days. The stored email itself goes too, unless something still
+ * relies on it as evidence: a ledger observation, a statement, an order, a review item or a parser
+ * sample. Files are removed only after the database commit, so a rollback never loses one.
+ */
 export function purgeOldInboundMail(
   db: Database.Database,
   unlink?: (hash: string) => void,
@@ -22,19 +27,23 @@ export function purgeOldInboundMail(
   ).all(cutoff) as Array<{ id: string; document_hash: string }>;
   if (rows.length === 0) return 0;
   const deleteMail = db.prepare('DELETE FROM inbound_mail WHERE id = ?');
-  const remaining = db.prepare('SELECT 1 as ok FROM inbound_mail WHERE document_hash = ? LIMIT 1');
-  const deleteDoc = db.prepare('DELETE FROM raw_documents WHERE hash = ?');
-  const tx = db.transaction(() => {
-    for (const row of rows) {
-      deleteMail.run(row.id);
-      const still = remaining.get(row.document_hash) as { ok: number } | undefined;
-      if (!still) {
-        deleteDoc.run(row.document_hash);
-        unlink?.(row.document_hash);
-      }
+  const deleteDoc = db.prepare(`
+    DELETE FROM raw_documents WHERE hash = ?
+      AND NOT EXISTS (SELECT 1 FROM inbound_mail WHERE document_hash = raw_documents.hash)
+      AND NOT EXISTS (SELECT 1 FROM observations WHERE document_hash = raw_documents.hash)
+      AND NOT EXISTS (SELECT 1 FROM statement_periods WHERE document_hash = raw_documents.hash)
+      AND NOT EXISTS (SELECT 1 FROM orders WHERE source_hash = raw_documents.hash)
+      AND NOT EXISTS (SELECT 1 FROM review_queue WHERE document_hash = raw_documents.hash)
+      AND NOT EXISTS (SELECT 1 FROM sender_parser_samples WHERE document_hash = raw_documents.hash)
+  `);
+  const removed: string[] = [];
+  db.transaction(() => {
+    for (const row of rows) deleteMail.run(row.id);
+    for (const hash of new Set(rows.map((row) => row.document_hash))) {
+      if (deleteDoc.run(hash).changes > 0) removed.push(hash);
     }
-  });
-  tx();
+  })();
+  for (const hash of removed) unlink?.(hash);
   return rows.length;
 }
 

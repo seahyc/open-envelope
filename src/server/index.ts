@@ -12,6 +12,7 @@ import { ReviewService } from './services/review-service.js';
 import { seedUiFixtures } from './services/ui-seed.js';
 import { HomeService } from './services/home-service.js';
 import { loadConfig } from './lib/config.js';
+import { runBackgroundJob } from './lib/background-job.js';
 import { logger } from './lib/logger.js';
 import { assertNotLLMSourced } from './lib/llm-guards.js';
 import { assertProductionAuthConfig, validateAuth } from './lib/auth.js';
@@ -174,13 +175,16 @@ calendarPoll.bootstrapFromEnv();
 
 if (!process.env.VITEST) {
   setInterval(() => {
-    void calendarPoll.poll().then((upserted) => {
-      if (upserted > 0) triangulate.forRecentTransactions();
+    void runBackgroundJob('calendar-poll', async () => {
+      if (await calendarPoll.poll() > 0) triangulate.forRecentTransactions();
     });
-    purgeOldLocationPoints(db);
-    purgeOldInboundMail(db, (hash) => documentStore.deleteFile(hash));
-    purgeOldHookEvents(db);
-    purgeOldSmsMessages(db);
+    void runBackgroundJob('purge-location-points', () => purgeOldLocationPoints(db));
+    void runBackgroundJob('purge-inbound-mail', () => {
+      const purged = purgeOldInboundMail(db, (hash) => documentStore.deleteFile(hash));
+      if (purged > 0) logger.info('Purged old inbound mail', { count: purged });
+    });
+    void runBackgroundJob('purge-hook-events', () => purgeOldHookEvents(db));
+    void runBackgroundJob('purge-sms-messages', () => purgeOldSmsMessages(db));
   }, 15 * 60 * 1000);
 }
 
