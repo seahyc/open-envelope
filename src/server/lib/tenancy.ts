@@ -72,6 +72,9 @@ export const TENANT_TABLES = [
   'wealth_balances',
   'plan_settings',
   'sort_later',
+  'payslips',
+  'account_balances',
+  'folder_checks',
 ] as const;
 
 export type TenantTable = (typeof TENANT_TABLES)[number];

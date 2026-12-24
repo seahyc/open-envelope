@@ -1,0 +1,8 @@
+[Unit]
+Description=Bring new statements from the statement folder into Open Envelope
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/openenvelope-folder run

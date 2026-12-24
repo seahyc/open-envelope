@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily statement folder check, tried every two hours until it works
+
+[Timer]
+OnCalendar=*-*-* 08..22/2:10:00
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

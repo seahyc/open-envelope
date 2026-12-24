@@ -12,9 +12,6 @@
  *
  * Prints counts and causes only, never amounts, names or account numbers.
  */
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { extractBankAlert, extractionToObservation, hintForDomain, senderDomain } from '../server/adapters/singapore/bank-alert-extract.js';
 import { defaultRegistry } from '../server/adapters/registry.js';
@@ -25,12 +22,13 @@ import { loadAccountMappings } from '../server/lib/account-mappings.js';
 import { loadConfig } from '../server/lib/config.js';
 import { hh, runWithHousehold, runWithHouseholdAsync } from '../server/lib/tenancy.js';
 import { resolveEmailAlert } from '../server/services/email-alert-ingest.js';
-import { LedgerLog, undoLedgerRun, type LoggedTable } from '../server/services/ledger-log.js';
+import { LedgerLog, logChanges, snapshotLedger, undoLedgerRun } from '../server/services/ledger-log.js';
 import { isTransitHold, PipelineService } from '../server/services/pipeline-service.js';
 import { ReconciliationService } from '../server/services/reconciliation-service.js';
 import { senderKey } from '../server/services/sender-parsers/mail-text.js';
 import { SettlementService } from '../server/services/settlement-service.js';
 import { SortingService } from '../server/services/sorting-service.js';
+import { onCopy } from './open-db.js';
 import { guardCategoryDirection } from '../server/services/ssic-guess.js';
 import { isRedacted } from '../server/services/superseded-alert.js';
 import { LocalDocumentStore } from '../server/storage/document-store.js';
@@ -40,10 +38,6 @@ interface Observation {
   id: string; document_hash: string; account_hint: string; amount_cents: number; timestamp: number;
   merchant_text: string; kind: string; adapter_name: string; parse_method: string | null; currency: string;
 }
-
-const TABLES: LoggedTable[] = ['transactions', 'observations', 'statement_periods', 'review_queue', 'orders', 'context_links', 'spent_attributions'];
-/** Set by reading or checking a row, so a difference in these alone is not a repair. */
-const BOOKKEEPING = new Set(['updated_at', 'reconciled_at']);
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(name);
@@ -79,33 +73,14 @@ if (flag('--undo')) {
     console.log(JSON.stringify({ runId, households: sort(db) }, null, 2));
     db.close();
   } else {
-    console.log(JSON.stringify({ dryRun: true, households: await onCopy(sort) }, null, 2));
+    console.log(JSON.stringify({ dryRun: true, households: await onCopy(path, sort) }, null, 2));
   }
 } else if (apply) {
   const db = open(path);
   console.log(JSON.stringify(await repair(db), null, 2));
   db.close();
 } else {
-  console.log(JSON.stringify({ dryRun: true, ...(await onCopy(repair)) }, null, 2));
-}
-
-/** Runs against a copy of the database, which is then thrown away. */
-async function onCopy<T>(work: (db: Database.Database) => T | Promise<T>): Promise<T> {
-  const folder = mkdtempSync(join(tmpdir(), 'repair-'));
-  try {
-    const source = new Database(path, { readonly: true });
-    const copy = join(folder, 'copy.db');
-    await source.backup(copy).catch(() => copyFileSync(path, copy));
-    source.close();
-    const db = open(copy);
-    try {
-      return await work(db);
-    } finally {
-      db.close();
-    }
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
-  }
+  console.log(JSON.stringify({ dryRun: true, ...(await onCopy(path, repair)) }, null, 2));
 }
 
 function open(file: string): Database.Database {
@@ -118,30 +93,14 @@ async function repair(db: Database.Database): Promise<Row> {
   const households = (db.prepare('SELECT DISTINCT household_id AS id FROM accounts').all() as Array<{ id: string }>).map((row) => row.id);
   const report: Row = {};
   const runId = `repair-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}`;
-  const before = snapshot(db);
+  const before = snapshotLedger(db);
   const causes = new Map<string, string>();
   for (const household of households) {
     report[household] = await runWithHouseholdAsync(household, () => repairHousehold(db, causes));
   }
   // What the pipeline changed while reading again is logged with everything else, so undo is complete.
   const log = new LedgerLog(db, runId);
-  let logged = 0;
-  db.transaction(() => {
-    for (const table of TABLES) {
-      const after = read(db, table);
-      const old = before.get(table)!;
-      for (const key of new Set([...old.keys(), ...after.keys()])) {
-        const a = old.get(key);
-        const b = after.get(key);
-        if (a && b && !differs(a, b)) continue;
-        const cause = causes.get(key) ?? 'read again';
-        if (a && b) log.noteUpdate(table, key, a, cause);
-        else if (a) log.noteRemoved(table, key, a, cause);
-        else log.noteInsert(table, key, cause);
-        logged += 1;
-      }
-    }
-  })();
+  const logged = logChanges(db, log, before, (key) => causes.get(key) ?? 'read again');
   return { runId, rowsChanged: logged, households: report };
 }
 
@@ -346,17 +305,4 @@ function chosenByOwner(db: Database.Database, tx: Row): boolean {
       AND merchant_key IN (?, ?)
   `).get(tx.category, tx.amount_cents, tx.account_id,
     normalizeMerchantKey(tx.merchant_text as string), normalizeMerchantKey((tx.normalized_merchant as string | null) ?? '')) !== undefined;
-}
-
-function read(db: Database.Database, table: LoggedTable): Map<string, Row> {
-  const key = table === 'spent_attributions' ? 'transaction_id' : 'id';
-  return new Map((db.prepare(`SELECT * FROM ${table}`).all() as Row[]).map((row) => [String(row[key]), row]));
-}
-
-function snapshot(db: Database.Database): Map<LoggedTable, Map<string, Row>> {
-  return new Map(TABLES.map((table) => [table, read(db, table)]));
-}
-
-function differs(a: Row, b: Row): boolean {
-  return Object.keys(b).some((column) => !BOOKKEEPING.has(column) && a[column] !== b[column]);
 }

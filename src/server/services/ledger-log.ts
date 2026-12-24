@@ -69,6 +69,39 @@ export class LedgerLog {
   }
 }
 
+/** Set by reading or checking a row, so a difference in these alone is not a change. */
+const BOOKKEEPING = new Set(['updated_at', 'reconciled_at']);
+type LedgerSnapshot = Map<LoggedTable, Map<string, Row>>;
+
+function readTable(db: Database.Database, table: LoggedTable): Map<string, Row> {
+  return new Map((db.prepare(`SELECT * FROM ${table}`).all() as Row[]).map((row) => [String(row[KEYS[table]]), row]));
+}
+
+/** The ledger before other code changes it, for logChanges to compare with. */
+export function snapshotLedger(db: Database.Database): LedgerSnapshot {
+  return new Map((Object.keys(KEYS) as LoggedTable[]).map((table) => [table, readTable(db, table)]));
+}
+
+/** Logs every row that differs from the snapshot, so work done by other code can be undone too. */
+export function logChanges(db: Database.Database, log: LedgerLog, before: LedgerSnapshot, causeOf: (key: string) => string): number {
+  let logged = 0;
+  db.transaction(() => {
+    for (const [table, old] of before) {
+      const after = readTable(db, table);
+      for (const key of new Set([...old.keys(), ...after.keys()])) {
+        const a = old.get(key);
+        const b = after.get(key);
+        if (a && b && !Object.keys(b).some((column) => !BOOKKEEPING.has(column) && a[column] !== b[column])) continue;
+        if (a && b) log.noteUpdate(table, key, a, causeOf(key));
+        else if (a) log.noteRemoved(table, key, a, causeOf(key));
+        else log.noteInsert(table, key, causeOf(key));
+        logged += 1;
+      }
+    }
+  })();
+  return logged;
+}
+
 /** Puts every row of a run back as it was, newest change first. */
 export function undoLedgerRun(db: Database.Database, runId: string): number {
   const rows = db.prepare('SELECT * FROM ledger_repairs WHERE run_id = ? AND undone_at IS NULL ORDER BY seq DESC').all(runId) as Array<{

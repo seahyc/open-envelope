@@ -163,6 +163,19 @@ describe('Singapore fixture import end-to-end', () => {
       expect(db.prepare("SELECT COUNT(*) AS n FROM review_queue WHERE reason = 'statement_conflict'").get()).toEqual({ n: 1 });
     });
 
+    it.each([
+      ['does not add up', 'unbalanced', (text: string) => text.replace('Closing Balance: SGD 8,696.70', 'Closing Balance: SGD 8,696.71')],
+      ['is for an account that is not here', 'no-account', (text: string) => text.replace('501-123456-001', '501-999999-001')],
+      ['cannot be read', 'unreadable', () => 'hello'],
+    ])('holds back a file that %s, without a trace', async (_why, outcome, change) => {
+      const before = counts();
+      const content = Buffer.from(change(read('ocbc-360-statement.txt').toString()));
+      expect((await importService.import('held.txt', content, { hold: true })).outcome).toBe(outcome);
+      expect(counts()).toEqual(before);
+      expect(db.prepare('SELECT (SELECT COUNT(*) FROM raw_documents) + (SELECT COUNT(*) FROM review_queue) AS n').get()).toEqual({ n: 0 });
+      expect((await importService.import('good.txt', read('ocbc-360-statement.txt'), { hold: true })).outcome).toBe('added');
+    });
+
     it('takes the next month as new', async () => {
       const name = 'ocbc-360-statement.txt';
       await importService.import(name, read(name));

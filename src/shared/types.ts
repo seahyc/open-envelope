@@ -127,5 +127,5 @@ export interface ImportResult {
   /** Everything in the file was already here, even if the file itself is new. */
   alreadyHad?: boolean;
   /** What happened, for the person who sent the file. */
-  outcome?: 'added' | 'already-had' | 'locked' | 'unreadable' | 'conflict';
+  outcome?: 'added' | 'already-had' | 'locked' | 'unreadable' | 'conflict' | 'unbalanced' | 'no-account';
 }
