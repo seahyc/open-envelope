@@ -10,6 +10,8 @@ import { parseBasic } from '../context/location-ingest.js';
 import { haversineMeters } from '../context/place-visits.js';
 import { HOUSEHOLD_READER, today, type Money } from '../personal/today.js';
 import { ObservationService, SAMPLES_MAX } from '../personal/observations.js';
+import { FitnessService } from '../agent/fitness-service.js';
+import { acceptPlan, localDay } from '../personal/coach.js';
 import { screens } from '../personal/screens.js';
 import { SHARE_LEVELS, SharingService, type ShareKind, type ShareLevel } from '../personal/sharing.js';
 import type { ApnsEnv, ApnsTransport } from './apns.js';
@@ -43,6 +45,7 @@ export const HEALTH_MAX_BYTES = 256 * 1024;
 /** A location point older than this does not say where he is now. */
 export const CURRENT_LOCATION_MAX_AGE_MS = 30 * 60_000;
 const DEFAULT_EXPIRY_MIN = 240;
+const SET_KEY = /^[A-Za-z0-9-]{8,64}$/;
 const AGENT_MIN_SECRET_CHARS = 24;
 const AGENT_NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const OPTION_ID = /^[a-z0-9_-]{1,24}$/;
@@ -446,6 +449,38 @@ export class PhoneService {
     };
   }
 
+  /** A set done, from the person's own phone. `key` makes a retried tap count once. */
+  logSet(device: DeviceRow, body: unknown): PhoneResult {
+    const input = asObject(body);
+    const key = typeof input?.key === 'string' && SET_KEY.test(input.key) ? input.key : null;
+    if (!input || !key) return bad('key, exercise, weightKg and reps');
+    const now = this.now();
+    const result = new FitnessService(this.db, this.now).logSets(phoneWriter(device), {
+      sets: [{
+        exercise: input.exercise, weightKg: input.weightKg, reps: input.reps, gym: 'home',
+        performedOn: localDay(now, this.tzOffsetMinutes), performedAt: now, sourceRef: key,
+      }],
+    });
+    return { status: result.status, body: result.body as Record<string, unknown> };
+  }
+
+  /** Take back a set tapped by mistake. Only sets this person's phone logged. */
+  removeSet(device: DeviceRow, key: string): PhoneResult {
+    const gone = this.db.prepare("DELETE FROM fitness_sets WHERE member_id = ? AND source = 'companion' AND source_ref = ?")
+      .run(device.member_id, key);
+    return gone.changes ? { status: 200, body: { removed: true } } : { status: 404, body: { error: 'No such set' } };
+  }
+
+  /** The person says yes to the proposed week. */
+  acceptPlan(device: DeviceRow, body: unknown): PhoneResult {
+    const id = asObject(body)?.id;
+    if (typeof id !== 'string') return bad('id');
+    const who = { memberId: device.member_id, householdId: device.household_id };
+    return acceptPlan(this.db, who, id, 'companion', this.now(), this.tzOffsetMinutes) === 'accepted'
+      ? { status: 200, body: { accepted: true } }
+      : { status: 409, body: { error: 'That proposal is no longer current' } };
+  }
+
   /** Health samples from the person's own phone. */
   health(device: DeviceRow, body: unknown): PhoneResult {
     const samples = (body as { samples?: unknown } | null)?.samples;
@@ -781,6 +816,11 @@ export function parsePromptInput(input: Record<string, unknown>): PromptInput | 
     title, body, options, allowText, requireUnlock: input.requireUnlock === true, priority, place,
     expiresInMinutes, dedupeKey, device,
   };
+}
+
+/** The person's own phone writing their own training, under the name their other switches use. */
+function phoneWriter(device: DeviceRow) {
+  return { name: 'companion', memberId: device.member_id, householdId: device.household_id, scopes: new Set(['fitness-write' as const]), promptAgents: new Set<string>() };
 }
 
 function phoneView(row: PromptRow): Record<string, unknown> {

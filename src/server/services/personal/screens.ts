@@ -50,6 +50,7 @@ export function screens(
         title: 'Today',
         cards: [
           ...card('questions', 'Questions for you', audience.questions),
+          ...card('training', 'Training'),
           ...card('where', 'Where'),
           ...card('body', 'Body'),
           ...card('food', 'Food'),

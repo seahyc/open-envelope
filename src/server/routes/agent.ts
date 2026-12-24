@@ -74,6 +74,9 @@ export function registerAgentReadRoutes(
     return respond(c, agent, (a) => fn(a, body));
   };
 
+  // The same view the person's phone shows, so an assistant says exactly what the app says.
+  app.get('/api/agent/fitness/coach', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : agentRead.coach(agent)));
+  app.post('/api/agent/fitness/plan/accept', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : agentRead.acceptPlan(agent, body)));
   app.get('/api/agent/fitness/summary', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : fitness.summary(agent, { days: c.req.query('days') })));
   app.get('/api/agent/fitness/sets', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : fitness.sets(agent, {
     days: c.req.query('days'), exercise: c.req.query('exercise'), limit: c.req.query('limit'),

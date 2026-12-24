@@ -17,6 +17,8 @@ import { HEALTH_MAX_BYTES, PHONE_MAX_BYTES, type PhoneResult, type PhoneService 
  *   PUT  /api/ingest/phone/sharing             change a switch, pause or resume
  *   GET  /api/ingest/phone/zones               places to geofence
  *   GET  /api/ingest/phone/today               the person's own day
+ *   POST /api/ingest/phone/coach/sets          a set done (DELETE .../sets/:key takes it back)
+ *   POST /api/ingest/phone/coach/accept        yes to the proposed training week
  *   GET  /api/ingest/phone/screens             what the app shows, and the oldest version allowed
  *
  * Assistant (`Authorization: Bearer agent.<name>.<secret>`, from PHONE_AGENTS):
@@ -115,6 +117,15 @@ export function registerPhoneRoutes(app: App, deps: { phone: PhoneService }): vo
 
   app.get('/api/ingest/phone/screens', (c) => withDevice(c, (device) =>
     phone.screens(device, { platform: c.req.query('platform'), version: c.req.query('version') })));
+
+  app.post('/api/ingest/phone/coach/sets', (c) =>
+    withDevice(c, (device, body) => phone.logSet(device, body), true));
+
+  app.delete('/api/ingest/phone/coach/sets/:key', (c) =>
+    withDevice(c, (device) => phone.removeSet(device, c.req.param('key'))));
+
+  app.post('/api/ingest/phone/coach/accept', (c) =>
+    withDevice(c, (device, body) => phone.acceptPlan(device, body), true));
 
   app.get('/api/ingest/phone/zones', (c) => withDevice(c, (device) => phone.zones(device)));
 

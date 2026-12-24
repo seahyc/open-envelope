@@ -136,9 +136,9 @@ describe('a second household member on their own phone', () => {
       (await (await call('GET', '/api/ingest/phone/screens?platform=android&version=1.0.0', basic(c))).json()) as any;
     const theirs = await get(partner);
     expect(theirs).toMatchObject({ schema: 1, updateRequired: false, features: { money: false, household: true } });
-    expect(theirs.screens[0].cards.map((card: any) => card.id)).toEqual(['where', 'body', 'food', 'home']);
+    expect(theirs.screens[0].cards.map((card: any) => card.id)).toEqual(['training', 'where', 'body', 'food', 'home']);
     expect((await get(owner)).screens[0].cards.map((card: any) => card.id))
-      .toEqual(['where', 'body', 'food', 'money', 'home']);
+      .toEqual(['training', 'where', 'body', 'food', 'money', 'home']);
     expect((await call('GET', '/api/ingest/phone/screens', { Authorization: 'Basic bm86bm8=' })).status).toBe(401);
   });
 
