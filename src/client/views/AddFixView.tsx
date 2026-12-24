@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
 import { api, ApiClientError } from '../api';
 import { AddPlace, BalanceEntry, KIND_LABEL, KIND_ORDER, PlaceRow } from '../components/Places';
-import { formatMonth } from '../format';
+import { formatMonth, formatShortDate } from '../format';
 import type { Route } from '../routes';
 import type { CfoPlace, CfoSnapshot } from '../../server/services/cfo-service';
 import type { ImportResult } from '../../shared/types';
@@ -59,9 +59,11 @@ export function AddFixView({ entering, onEntered, go }: { entering: boolean; onE
         <section data-testid="statement-months">
           <h2>Statements by month</h2>
           <div className="strips">
-            {fed.map((place) => <MonthStrip key={place.id} place={place} />)}
+            {fed.map((place) => <MonthStrip key={place.id} name={place.name} months={place.months} />)}
+            {cfo.folder.payslips.length > 0 ? <MonthStrip name="Payslips" months={cfo.folder.payslips} /> : null}
           </div>
           <p className="strip-key home-muted"><i className="have" /> In <i className="missing" /> Missing <i className="unbalanced" /> Doesn’t add up</p>
+          <Folder folder={cfo.folder} />
         </section>
       ) : null}
 
@@ -113,12 +115,37 @@ function ToolRow({ label, note, onClick }: { label: string; note: string; onClic
   );
 }
 
-function MonthStrip({ place }: { place: CfoPlace }) {
+const HELD_REASON: Record<string, string> = {
+  unreadable: 'We can’t read this kind of file yet',
+  locked: 'Locked with a password',
+  conflict: 'It contradicts a statement you already have',
+  unbalanced: 'Its lines don’t add up to its closing balance',
+  'no-account': 'It’s for an account you haven’t listed',
+};
+const FOLDER_LATE_DAYS = 7;
+
+function Folder({ folder }: { folder: CfoSnapshot['folder'] }) {
+  if (folder.checkedAt === null) return null;
+  const late = Date.now() - folder.checkedAt > FOLDER_LATE_DAYS * 86_400_000;
+  return (
+    <>
+      <p className={late ? 'cfo-warn' : 'home-muted'}>{late ? '△ ' : ''}Statement folder last checked {formatShortDate(folder.checkedAt)}.</p>
+      {folder.held.length > 0 ? (
+        <details className="cfo-how">
+          <summary>{folder.held.length} file{folder.held.length === 1 ? '' : 's'} in the folder not added</summary>
+          <ul>{folder.held.map((file) => <li key={file.name}>{file.name}: {HELD_REASON[file.reason] ?? 'It could not be read'}.</li>)}</ul>
+        </details>
+      ) : null}
+    </>
+  );
+}
+
+function MonthStrip({ name, months }: { name: string; months: CfoPlace['months'] }) {
   return (
     <div className="month-strip">
-      <span>{place.name}</span>
+      <span>{name}</span>
       <ol>
-        {place.months.map(({ month, state }) => (
+        {months.map(({ month, state }) => (
           <li key={month} className={state} title={`${formatMonth(month)}: ${STATE_LABEL[state]}`}>
             <span aria-hidden="true">{formatMonth(month).slice(0, 1)}</span>
             <span className="sr-only">{formatMonth(month)} {STATE_LABEL[state]}</span>
@@ -188,7 +215,10 @@ export function explain(name: string, result: ImportResult): FileResult {
     case 'already-had': return { name, ok: true, message: 'You already have this one. Nothing changed.' };
     case 'locked': return { name, ok: false, message: 'Locked with a password. Open it, save a copy without the password, and add that.' };
     case 'conflict': return { name, ok: false, message: result.errors.find((line) => line.startsWith('A different')) ?? 'It contradicts a statement you already have, so it was not added.' };
-    case 'added': return result.errors.length > 0
+    case 'unbalanced': return { name, ok: false, message: 'The figures in it don’t add up, so nothing was added.' };
+    case 'added': if (result.adapterName === 'payslip') return { name, ok: true, message: 'Payslip added.' };
+      if (result.adapterName === 'cpf-history') return { name, ok: true, message: 'CPF balance updated.' };
+      return result.errors.length > 0
       ? { name, ok: false, message: `Added ${payments(result.observationsCreated)}, but ${result.errors[0]}.` }
       : { name, ok: true, message: `Added ${payments(result.observationsCreated)}.` };
     default: return { name, ok: false, message: 'We can’t read this kind of file yet. Nothing was added.' };

@@ -125,6 +125,12 @@ export interface CfoSnapshot {
   plan: Plan;
   action: CfoAction;
   places: CfoPlace[];
+  folder: {
+    checkedAt: number | null;
+    /** Files that were not added, and why. */
+    held: Array<{ name: string; reason: string }>;
+    payslips: CfoPlace['months'];
+  };
 }
 
 interface YearOfSpending { months: string[]; byCategory: Map<string, number>; unsortedCents: number; totalCents: number }
@@ -266,6 +272,7 @@ export class CfoService {
       plan,
       action,
       places,
+      folder: this.folder(household, expected),
     };
   }
 
@@ -295,6 +302,27 @@ export class CfoService {
     return true;
   }
 
+  /** A balance the owner saw for an account that has statements. Signed: owed on a card is negative. */
+  recordAccountBalance(accountId: string, balanceCents: number, asOf: number, household = hh()): boolean {
+    if (!this.db.prepare('SELECT 1 FROM accounts WHERE id = ? AND household_id = ?').get(accountId, household)) return false;
+    this.db.prepare('INSERT OR REPLACE INTO account_balances (account_id, household_id, as_of, balance_cents, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(accountId, household, asOf, balanceCents, this.now());
+    return true;
+  }
+
+  /** When the statement folder was last read, what it held back, and which months have a payslip. */
+  private folder(household: string, expected: string): CfoSnapshot['folder'] {
+    const row = this.db.prepare('SELECT checked_at, held FROM folder_checks WHERE household_id = ?').get(household) as { checked_at: number; held: string } | undefined;
+    const have = new Set((this.db.prepare('SELECT DISTINCT month FROM payslips WHERE household_id = ?').all(household) as Array<{ month: string }>).map((slip) => slip.month));
+    const first = [...have].sort()[0];
+    const from = addMonths(expected, 1 - STRIP_MONTHS);
+    return {
+      checkedAt: row?.checked_at ?? null,
+      held: row ? JSON.parse(row.held) as Array<{ name: string; reason: string }> : [],
+      payslips: first ? monthsBetween(first > from ? first : from, expected).map((month) => ({ month, state: have.has(month) ? 'have' as const : 'missing' as const })) : [],
+    };
+  }
+
   /** The owner no longer uses this place. Its history stays. */
   closePlace(placeId: string, household = hh()): boolean {
     return this.db.prepare('UPDATE wealth_places SET closed_at = ? WHERE id = ? AND household_id = ? AND closed_at IS NULL')
@@ -316,7 +344,10 @@ export class CfoService {
       const isCard = account.account_group === 'credit';
       const coverage = this.coverage(account.id, isCard, expected);
       const newest = this.db.prepare('SELECT MAX(timestamp) AS t FROM transactions WHERE account_id = ?').get(account.id) as { t: number | null };
-      const closing = coverage.latest?.closing_balance_cents ?? null;
+      // A balance seen since the newest statement is nearer the truth. It proves no month.
+      const seen = this.db.prepare('SELECT as_of, balance_cents FROM account_balances WHERE account_id = ? AND as_of > ? ORDER BY as_of DESC LIMIT 1')
+        .get(account.id, coverage.latest?.end_date ?? 0) as { as_of: number; balance_cents: number } | undefined;
+      const closing = seen?.balance_cents ?? coverage.latest?.closing_balance_cents ?? null;
       return {
         coverage,
         place: {
@@ -326,7 +357,7 @@ export class CfoService {
           kind: isCard ? 'card' : account.account_group === 'tracking' ? 'retirement' : 'cash',
           // Card statements are stored signed: owed is negative, and a card in credit is money the owner has.
           balanceCents: closing,
-          asOf: coverage.latest?.end_date ?? null,
+          asOf: seen?.as_of ?? coverage.latest?.end_date ?? null,
           status: closing === null ? 'no-data' : coverage.missingMonths.length + coverage.unreconciledMonths.length > 0 ? 'behind' : 'current',
           missingMonths: coverage.missingMonths,
           unreconciledMonths: coverage.unreconciledMonths,
@@ -436,14 +467,17 @@ export class CfoService {
           && !place.unreconciledMonths.includes(month) && coverage.to >= end - EDGE_MS);
         if (!proved) continue;
         const rows = this.db.prepare(`
-          SELECT account_id, amount_cents, category, merchant_text FROM transactions
+          SELECT account_id, amount_cents, category, merchant_text,
+            (SELECT MAX(p.reimbursed_cents) FROM payslips p WHERE p.transaction_id = transactions.id) AS reimbursed_cents
+          FROM transactions
           WHERE household_id = ? AND timestamp >= ? AND timestamp < ? AND linked_transaction_id IS NULL
             AND account_id IN (${spending.map(() => '?').join(',')})
-        `).all(household, monthStart(month), end, ...spending.map((r) => r.place.id)) as Array<{ account_id: string; amount_cents: number; category: string | null; merchant_text: string }>;
+        `).all(household, monthStart(month), end, ...spending.map((r) => r.place.id)) as Array<{ account_id: string; amount_cents: number; category: string | null; merchant_text: string; reimbursed_cents: number | null }>;
         const row: CfoMonth = { month, inCents: 0, outCents: 0, oneOffCents: 0, unsortedOutCents: 0, unsortedInCents: 0 };
         for (const tx of rows) {
           const kind = flowKind(tx.category, tx.amount_cents, tx.merchant_text, cardIds.has(tx.account_id));
-          if (kind === 'in') row.inCents += tx.amount_cents;
+          // Costs the employer paid back with the salary are not income.
+          if (kind === 'in') row.inCents += tx.amount_cents - (tx.reimbursed_cents ?? 0);
           else if (kind === 'out' || kind === 'unsorted-out') {
             spent.push({ row, cents: -tx.amount_cents, payee: normalizeMerchantKey(tx.merchant_text) || tx.merchant_text, category: tx.category, text: tx.merchant_text });
           } else if (kind === 'unsorted-in') row.unsortedInCents += tx.amount_cents;

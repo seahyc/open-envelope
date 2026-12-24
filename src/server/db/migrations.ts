@@ -1152,6 +1152,39 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    // payslips: what a salary deposit was, and how much of it was the employer paying back costs. account_balances: a balance seen after the newest statement.
+    // folder_checks: when the statement folder was last read, and which files were held back.
+    version: 30,
+    name: 'statement_folder',
+    up: `
+      CREATE TABLE IF NOT EXISTS payslips (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        month TEXT NOT NULL,
+        paid_on INTEGER NOT NULL,
+        net_cents INTEGER NOT NULL,
+        reimbursed_cents INTEGER NOT NULL DEFAULT 0,
+        transaction_id TEXT,
+        created_at INTEGER NOT NULL,
+        UNIQUE (household_id, paid_on, net_cents)
+      );
+      CREATE TABLE IF NOT EXISTS account_balances (
+        account_id TEXT NOT NULL,
+        household_id TEXT NOT NULL,
+        as_of INTEGER NOT NULL,
+        balance_cents INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, as_of),
+        FOREIGN KEY (account_id) REFERENCES accounts(id)
+      );
+      CREATE TABLE IF NOT EXISTS folder_checks (
+        household_id TEXT PRIMARY KEY,
+        checked_at INTEGER NOT NULL,
+        held TEXT NOT NULL DEFAULT '[]'
+      );
+    `,
+  },
 ];
 
 export function runMigrations(

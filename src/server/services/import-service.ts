@@ -4,8 +4,10 @@ import type { ImportResult } from '../../shared/types.js';
 import type { AdapterRegistry } from '../adapters/registry.js';
 import type { PipelineService } from './pipeline-service.js';
 import type { ParsedObservation, StatementPeriod } from '../adapters/adapter.js';
-import { isLockedPdf } from '../lib/pdf-text-extractor.js';
+import { extractPdfText, isLockedPdf, isPdfBuffer } from '../lib/pdf-text-extractor.js';
 import { StatementGuard } from './statement-guard.js';
+import { keepPaper, readPaper, settlePayslips } from './household-papers.js';
+import { loadCategorySchema } from '../categoriser/schema.js';
 import crypto from 'crypto';
 import { PipelineRecorder, timedStage } from '../pipeline/recorder.js';
 import { defineStage } from '../pipeline/runner.js';
@@ -34,7 +36,18 @@ export class ImportService {
     this.recorder = new PipelineRecorder(db);
   }
 
-  async import(filename: string, content: Buffer): Promise<ImportResult> {
+  /**
+   * `hold` is for imports nobody is watching: a file that cannot be read, whose lines do not lead from
+   * its opening balance to its closing one, or whose account is not here, changes nothing at all.
+   */
+  async import(filename: string, content: Buffer, { hold = false }: { hold?: boolean } = {}): Promise<ImportResult> {
+    const result = await this.read(filename, content, hold);
+    // A statement can bring the deposit an earlier payslip explains, so this runs after either.
+    if (result.outcome === undefined || result.outcome === 'added') settlePayslips(this.db, loadCategorySchema());
+    return result;
+  }
+
+  private async read(filename: string, content: Buffer, hold: boolean): Promise<ImportResult> {
     if (await isLockedPdf(content)) {
       // Not kept: nothing in it can be read, and the unlocked copy is a different file.
       return {
@@ -42,6 +55,15 @@ export class ImportService {
         errors: ['This PDF is locked with a password.'], outcome: 'locked',
       };
     }
+    const nothing = { documentHash: '', observationsCreated: 0, observationsDuplicate: 0, transactionsCreated: 0, transactionsMerged: 0 };
+    const paper = isPdfBuffer(content) ? readPaper(content, await extractPdfText(content)) : null;
+    if (paper) {
+      if (!paper.addsUp) return { ...nothing, errors: ['The figures in this file do not add up.'], adapterName: paper.kind, outcome: 'unbalanced' };
+      return { ...nothing, errors: [], adapterName: paper.kind, outcome: keepPaper(this.db, paper) ? 'added' : 'already-had' };
+    }
+    const held = hold ? await this.reasonToHold(filename, content) : null;
+    if (held) return { ...nothing, errors: [], ...held };
+
     const doc = await this.documentStore.store(filename, content);
     
     const existingDoc = this.db.prepare(
@@ -328,6 +350,28 @@ export class ImportService {
   }
 
   /** Leaves out the parts of a file that are already here in another file, and the parts that contradict it. */
+  /** Reads the file without writing anything, and says why it should not go in. Null when it can. */
+  private async reasonToHold(filename: string, content: Buffer): Promise<Pick<ImportResult, 'outcome' | 'adapterName'> | null> {
+    const mimeType = isPdfBuffer(content) ? 'application/pdf' : 'text/plain';
+    const adapter = (await this.registry.findBestAdapter(content, filename, mimeType))?.adapter;
+    if (!adapter) return { outcome: 'unreadable' };
+    const hash = crypto.createHash('sha256').update(content).digest('hex');
+    const parsed = await adapter.parse(content, hash);
+    const lines = Array.isArray(parsed) ? parsed : parsed.observations;
+    const periods = Array.isArray(parsed) ? [] : parsed.statementPeriods ?? (parsed.statementPeriod ? [parsed.statementPeriod] : []);
+    const dated = periods.length > 0 && periods.every((period) => period.startDate > 0 && period.endDate > 0);
+    if (!dated) return { outcome: 'unreadable', adapterName: adapter.name };
+    const hints = periods.map((period) => period.accountHint || lines[0]?.accountHint || '');
+    if ([...hints, ...lines.map((line) => line.accountHint)].some((hint) => !this.pipelineService.resolveAccountForHint(hint, hash))) {
+      return { outcome: 'no-account', adapterName: adapter.name };
+    }
+    const balanced = periods.every((period, i) => {
+      const own = periods.length === 1 ? lines : lines.filter((line) => line.accountHint === hints[i]);
+      return period.openingBalanceCents + own.reduce((sum, line) => sum + line.amountCents, 0) === period.closingBalanceCents;
+    });
+    return balanced ? null : { outcome: 'unbalanced', adapterName: adapter.name };
+  }
+
   private withoutRepeats(documentHash: string, observations: ParsedObservation[], periods: StatementPeriod[]): {
     observations: ParsedObservation[]; periods: StatementPeriod[]; repeated: boolean; conflicts: Array<{ account: string; ends: string }>;
   } {
