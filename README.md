@@ -419,6 +419,8 @@ With `CONTEXT_PHONE=1` it also takes questions from assistants and sends back th
 | Phone | Basic, the location device's id and secret | `POST /api/ingest/phone/register` | APNs token, `production` or `sandbox`, bundle id, and a P-256 public key (X9.63, base64) |
 | Phone | same | `GET /api/ingest/phone/prompts` | Open questions |
 | Phone | same | `POST /api/ingest/phone/prompts/:id/answer` | `{"kind":"option","option":"yes"}`, `{"kind":"text","text":"..."}`, `{"kind":"never_here"}` or `{"kind":"dismissed"}` |
+| Phone | same | `POST /api/ingest/phone/coach/sets` | A set done: `{"key","exercise","weightKg","reps"}`; `DELETE .../coach/sets/:key` takes it back |
+| Phone | same | `POST /api/ingest/phone/coach/accept` | `{"id"}` of the proposed training week. Today's session is in `GET .../today` under `coach` |
 | Phone | same | `GET /api/ingest/phone/screens?platform=&version=` | Screens, cards, order, labels and enabled features for this person, the minimum app version and whether this one must update |
 | Assistant | `Bearer agent.<name>.<secret>` from `PHONE_AGENTS` | `POST /api/ingest/phone/agent/prompts` | Ask: `body` (400 chars), optional `title`, up to 3 `options` (`{id,label}`), `allowText`, `place` (`{lat,lng,label}`), `priority` (`normal`/`time-sensitive`), `expiresInMinutes` (5-1440, default 240), `dedupeKey`, `requireUnlock` |
 | Assistant | same | `GET /api/ingest/phone/agent/prompts/:id` | The question and its answer |

@@ -9,6 +9,9 @@ import { haversineMeters } from '../context/place-visits.js';
 import { HOME_RADIUS_M, TRAVEL_RADIUS_M, isFresh, presenceFrom } from '../personal/presence.js';
 import { ObservationService } from '../personal/observations.js';
 import { SharingService } from '../personal/sharing.js';
+import { acceptPlan } from '../personal/coach.js';
+import { today } from '../personal/today.js';
+import { DEFAULT_TZ_OFFSET_MIN } from '../phone/phone-service.js';
 
 /**
  * Access for assistants (bots), separate from the web login and from the phone routes.
@@ -222,6 +225,25 @@ export class AgentReadService {
       this.sharing.visibleAt(agent.memberId, grant.since),
     );
     return { status: 200, body: { now: this.now(), observations } };
+  }
+
+  coach(agent: ReadAgent): ReadResult {
+    if (!agent.scopes.has('fitness') && !agent.scopes.has('fitness-write')) return { status: 403, body: { error: 'scope' } };
+    const day = today({
+      db: this.db, sharing: this.sharing, now: this.now(), tzOffsetMinutes: DEFAULT_TZ_OFFSET_MIN,
+      homeFor: () => null, money: () => null,
+    }, agent.memberId, agent.householdId);
+    return { status: 200, body: { now: day.now, coach: day.coach, sleepMinutes: day.body.sleepMinutes, restingHeartRate: day.body.restingHeartRate } };
+  }
+
+  /** The assistant records the person's plain yes to a proposed week. */
+  acceptPlan(agent: ReadAgent, body: unknown): ReadResult {
+    if (!agent.scopes.has('fitness-write')) return { status: 403, body: { error: 'scope' } };
+    const id = (body as { id?: unknown } | null)?.id;
+    if (typeof id !== 'string') return { status: 400, body: { error: 'id' } };
+    return acceptPlan(this.db, agent, id, agent.name, this.now(), DEFAULT_TZ_OFFSET_MIN) === 'accepted'
+      ? { status: 200, body: { accepted: true } }
+      : { status: 409, body: { error: 'stale' } };
   }
 
   static homeFromEnv(env: NodeJS.ProcessEnv = process.env): { lat: number; lng: number } | null {

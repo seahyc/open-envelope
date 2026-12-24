@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { haversineMeters } from '../context/place-visits.js';
+import { coachView } from './coach.js';
 import { presenceFrom, type LatestPoint, type PresenceState } from './presence.js';
 import type { SharingService } from './sharing.js';
 
@@ -101,11 +102,13 @@ export function today(deps: TodayDeps, memberId: string, householdId: string) {
       asOf: visible ? seen.asOf : null,
     };
   });
+  const own = body(deps, memberId);
   return {
     now: deps.now,
     member: me?.name ?? memberId,
     where: where(deps, memberId),
-    body: body(deps, memberId),
+    body: own,
+    coach: coachView(deps.db, memberId, own.sleepMinutes, deps.now, deps.tzOffsetMinutes),
     // No food source exists yet; the app says so instead of showing zero.
     food: null,
     money: me?.role === 'owner' ? deps.money(householdId) : null,
