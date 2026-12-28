@@ -7,6 +7,7 @@
  * count are the rows in `fitness_plan_sessions`; `plan` only adds what to do on each.
  */
 import type Database from 'better-sqlite3';
+import { weeklySets } from './muscles.js';
 import { parseDays, type ProgramDay } from './program.js';
 
 const DAY_MS = 86_400_000;
@@ -173,6 +174,35 @@ function stored(db: Database.Database, memberId: string, key: 'plan' | 'plan_dra
   return parsePlan(row?.value_json);
 }
 
+/**
+ * The week as it stands on `today`. A lifting session that was not done is next on the days left, in the program's
+ * order, so a missed day moves the sessions and skips none. Days from `extra` are not lifting: one gives its day to a
+ * session that is late, and never takes one. What finds no day comes first in the next week. A session is done on the
+ * day a set was logged in it.
+ */
+function rolled(db: Database.Database, memberId: string, week: Plan, today: string): Plan {
+  const extras = new Set(week.extra?.map((d) => d.key));
+  const lifting = (s: PlanSession) => !(s.dayKey && extras.has(s.dayKey));
+  const first = week.sessions.map((s) => s.date).sort()[0];
+  if (!first || first > today) return week;
+  const doneOn = new Map((db.prepare(`
+    SELECT session, MIN(performed_on) AS day FROM fitness_sets
+    WHERE member_id = ? AND performed_on BETWEEN ? AND ? AND kind = 'working' AND session IS NOT NULL GROUP BY session
+  `).all(memberId, first, today) as Array<{ session: string; day: string }>).map((r) => [r.session, r.day]));
+  const done = week.sessions.flatMap((s) => (doneOn.has(s.label) ? [{ ...s, date: doneOn.get(s.label)! }] : []));
+  const waiting = week.sessions.filter((s) => lifting(s) && !doneOn.has(s.label));
+  if (!waiting.some((s) => s.date < today) && done.every((s) => week.sessions.some((w) => w.label === s.label && w.date === s.date))) return week;
+  const sessions: PlanSession[] = [...done];
+  for (const day of week.sessions.filter((s) => s.date >= today && !done.some((d) => d.date === s.date || d.label === s.label && !lifting(s)))) {
+    const next = lifting(day) || (waiting[0] && waiting[0].date < day.date) ? waiting.shift() : day;
+    if (next) sessions.push(next.date < day.date ? { ...next, date: day.date, reason: late(next.reason) } : { ...next, date: day.date });
+  }
+  return { ...week, sessions: sessions.sort((a, b) => a.date.localeCompare(b.date)) };
+}
+
+const LATE = 'Next in your program, as an earlier day was missed. ';
+const late = (reason: string): string => (reason.startsWith(LATE) ? reason : LATE + reason);
+
 export const localDay = (at: number, tzOffsetMinutes: number): string =>
   new Date(at + tzOffsetMinutes * 60_000).toISOString().slice(0, 10);
 
@@ -185,8 +215,8 @@ export function acceptPlan(
 ): 'accepted' | 'stale' {
   return db.transaction(() => {
     if (stored(db, who.memberId, 'plan')?.id === id) return 'accepted';
-    const draft = stored(db, who.memberId, 'plan_draft');
     const today = localDay(now, tzOffsetMinutes);
+    const draft = shownWeek(db, who.memberId, 'plan_draft', today);
     const sessions = draft?.sessions.filter((s) => s.date >= today) ?? [];
     if (!draft || draft.id !== id || sessions.length === 0) return 'stale';
     db.prepare('DELETE FROM fitness_plan_sessions WHERE member_id = ? AND planned_on >= ?').run(who.memberId, today);
@@ -206,11 +236,22 @@ export function acceptPlan(
   })();
 }
 
+function shownWeek(db: Database.Database, memberId: string, key: 'plan' | 'plan_draft', today: string): Plan | null {
+  const week = stored(db, memberId, key);
+  return week && rolled(db, memberId, week, today);
+}
+
+/** The name of the session `exercise` belongs to on `day`, which is how a session counts as done. */
+export function sessionOn(db: Database.Database, memberId: string, day: string, exercise: string): string | null {
+  const session = onShow(db, memberId, day)?.week.sessions.find((s) => s.date === day);
+  return session?.exercises.some((e) => [e, ...(e.alternatives ?? [])].some((c) => c.exercise.toLowerCase() === exercise)) ? session.label : null;
+}
+
 /** The week on show: a proposal while it has something ahead, else the accepted plan. */
 function onShow(db: Database.Database, memberId: string, today: string): { key: 'plan' | 'plan_draft'; week: Plan } | null {
-  const draft = stored(db, memberId, 'plan_draft');
+  const draft = shownWeek(db, memberId, 'plan_draft', today);
   if (draft?.sessions.some((s) => s.date >= today)) return { key: 'plan_draft', week: draft };
-  const plan = stored(db, memberId, 'plan');
+  const plan = shownWeek(db, memberId, 'plan', today);
   return plan && { key: 'plan', week: plan };
 }
 
@@ -305,10 +346,10 @@ function againstUsual(
   return { today: median(today), usual: median([...byDay.values()].map(median)) };
 }
 
-/** Why today should be easier. Unknown values give no reason: nothing is guessed. */
+/** Why today should be easier, and whether anything was measured at all. Unknown values give no reason: nothing is guessed. */
 function easierBecause(
   db: Database.Database, memberId: string, sleepMinutes: number | null, now: number, tzOffsetMinutes: number,
-): string[] {
+): { reasons: string[]; measured: boolean } {
   const reasons: string[] = [];
   if (sleepMinutes !== null && sleepMinutes < SHORT_SLEEP_MINUTES) reasons.push('short sleep');
   const heart = againstUsual(db, memberId, 'resting_heart_rate', now, tzOffsetMinutes);
@@ -325,7 +366,7 @@ function easierBecause(
   `).get({ memberId, today, offset: tzOffsetMinutes * 60_000 }) as { d: string | null };
   const away = last.d === null ? 0 : Math.round((Date.parse(today) - Date.parse(last.d)) / DAY_MS);
   if (away >= LONG_BREAK_DAYS) reasons.push(`${away} days since your last session`);
-  return reasons;
+  return { reasons, measured: sleepMinutes !== null || heart !== null || variability !== null };
 }
 
 /** About a tenth more help, to the next 2.5 kg. Weight already added to the body stays. */
@@ -374,15 +415,15 @@ export function coachView(
   db: Database.Database, memberId: string, sleepMinutes: number | null, now: number, tzOffsetMinutes: number,
 ) {
   const today = localDay(now, tzOffsetMinutes);
-  const plan = stored(db, memberId, 'plan');
-  const draft = stored(db, memberId, 'plan_draft');
+  const plan = shownWeek(db, memberId, 'plan', today);
+  const draft = shownWeek(db, memberId, 'plan_draft', today);
   const planned = db.prepare(`
     SELECT planned_on, label FROM fitness_plan_sessions WHERE member_id = ? AND planned_on >= ? ORDER BY planned_on LIMIT 14
   `).all(memberId, today) as Array<{ planned_on: string; label: string | null }>;
   // A proposal is shown while it still has something ahead of it.
   const proposed = draft?.sessions.filter((s) => s.date >= today) ?? [];
   const status = proposed.length ? 'draft' : planned.length ? 'active' : 'none';
-  const measured = easierBecause(db, memberId, sleepMinutes, now, tzOffsetMinutes);
+  const { reasons: found, measured } = easierBecause(db, memberId, sleepMinutes, now, tzOffsetMinutes);
 
   const sets = db.prepare(`
     SELECT exercise, weight_kg, reps, duration_s, source, source_ref FROM fitness_sets
@@ -402,7 +443,7 @@ export function coachView(
     : planned[0]?.planned_on === today
       ? plan?.sessions.find((s) => s.date === today) ?? { date: today, label: planned[0].label ?? 'Training', reason: '', exercises: [] }
       : undefined;
-  const reasons = detail && 'eased' in detail && detail.eased ? [...measured, 'your request'] : measured;
+  const reasons = detail && 'eased' in detail && detail.eased ? [...found, 'your request'] : found;
   const done = new Set(sets.map((s) => s.exercise));
   const assisted = assistedExercises(db, memberId);
   const because = reasons.join(' and ');
@@ -437,11 +478,15 @@ export function coachView(
     daily: daily ? { ...daily, exercises: daily.exercises.map((e) => ({ ...shown(e, assisted), logged: [] })), done: Boolean(stretched) } : null,
     upcoming: (status === 'draft'
       ? proposed.map((s) => ({ date: s.date, label: s.label }))
-      : planned.map((p) => ({ date: p.planned_on, label: p.label ?? 'Training' }))
+      : planned.map((p) => ({ date: p.planned_on, label: plan?.sessions.find((s) => s.date === p.planned_on)?.label ?? p.label ?? 'Training' }))
     ).filter((s) => s.date > today).slice(0, 6),
     /** Sets logged or any recorded workout today. */
     trained: sets.length > 0 || workouts.some((w) => w.startedAt >= midnight),
     easier: reasons,
+    /** `unknown` without a reading today: never a reason to do more. */
+    recovery: found.length ? 'poor' : measured ? 'fine' : 'unknown',
+    /** Hard sets for each muscle, this week and on average. */
+    muscles: weeklySets(db, memberId, today),
     workouts,
     lastHeardAt: heard.at,
     painNote: PAIN_NOTE,

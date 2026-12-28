@@ -1252,6 +1252,12 @@ export const migrations: Migration[] = [
     // 'added' weight to lift, or 'assistance' from a machine, where less is harder.
     up: "ALTER TABLE fitness_exercises ADD COLUMN load TEXT NOT NULL DEFAULT 'added' CHECK (load IN ('added', 'assistance'));",
   },
+  {
+    version: 34,
+    name: 'exercise_muscles',
+    // {"primary": [], "secondary": []}: our own answer, which an import never writes. Null uses the import's.
+    up: 'ALTER TABLE fitness_exercises ADD COLUMN muscles_json TEXT;',
+  },
 ];
 
 export function runMigrations(
