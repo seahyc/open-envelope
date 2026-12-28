@@ -101,14 +101,6 @@ export interface Envelope {
   createdAt: number;
 }
 
-export interface BudgetAllocation {
-  id: string;
-  envelopeId: string;
-  month: string;
-  allocatedCents: number;
-  createdAt: number;
-}
-
 export interface AdapterConfig {
   name: string;
   type: 'csv' | 'ofx' | 'email' | 'pdf';

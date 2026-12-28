@@ -6,7 +6,8 @@ import type { FitnessService } from '../services/agent/fitness-service.js';
 const MAX_BODY = 256 * 1024;
 
 /**
- * Routes for assistants, under `/api/agent/`. All read, except the fitness writes (scope `fitness-write`). They bypass the web login and check
+ * Routes for assistants, under `/api/agent/`. All read, except the fitness writes
+ * (scope `fitness-write`) and budget proposals, which wait for a person. They bypass the web login and check
  * their own `Bearer oer.<name>.<secret>` token, so keep this path OFF the Cloudflare Access bypass:
  * bots reach it on the server itself (127.0.0.1), and from outside Access still asks for a login.
  */
@@ -37,26 +38,6 @@ export function registerAgentReadRoutes(
     return respond(c, agent, fn);
   };
 
-  app.get('/api/agent/whoami', (c) => withAgent(c, (agent) => agentRead.whoami(agent)));
-  app.get('/api/agent/presence', (c) => withAgent(c, (agent) => agentRead.presence(agent)));
-  app.get('/api/agent/location', (c) => withAgent(c, (agent) => agentRead.location(agent, { hours: c.req.query('hours') })));
-  app.get('/api/agent/transactions', (c) =>
-    withAgent(c, (agent) => agentRead.transactions(agent, { days: c.req.query('days'), limit: c.req.query('limit') })));
-  app.get('/api/agent/cfo', (c) => withAgent(c, (agent) => agentRead.cfo(agent)));
-  app.get('/api/agent/envelopes', (c) => withAgent(c, (agent) => agentRead.envelopes(agent)));
-  app.get('/api/agent/events', (c) =>
-    withAgent(c, (agent) => agentRead.events(agent, { after: c.req.query('after'), limit: c.req.query('limit') })));
-
-  app.get('/api/agent/observations', (c) => withAgent(c, (agent) => agentRead.observations(agent, {
-    kind: c.req.query('kind'), since: c.req.query('since'), limit: c.req.query('limit'),
-  })));
-
-  if (!fitness) return;
-
-  /** Training data is health data: the person's own switch applies to reading and writing it. */
-  const shared = (agent: ReadAgent) => agentRead.sharing.effective(agent.memberId, agent.name, 'health').level === 'on';
-  const NOT_SHARED: ReadResult = { status: 403, body: { error: 'not_shared' } };
-
   /** A write: authenticate before reading the body, which is JSON and bounded. */
   const withBody = async (c: Context, fn: (agent: ReadAgent, body: unknown) => ReadResult) => {
     const agent = authenticate(c);
@@ -73,6 +54,28 @@ export function registerAgentReadRoutes(
     }
     return respond(c, agent, (a) => fn(a, body));
   };
+
+  app.get('/api/agent/whoami', (c) => withAgent(c, (agent) => agentRead.whoami(agent)));
+  app.get('/api/agent/presence', (c) => withAgent(c, (agent) => agentRead.presence(agent)));
+  app.get('/api/agent/location', (c) => withAgent(c, (agent) => agentRead.location(agent, { hours: c.req.query('hours') })));
+  app.get('/api/agent/transactions', (c) =>
+    withAgent(c, (agent) => agentRead.transactions(agent, { days: c.req.query('days'), limit: c.req.query('limit') })));
+  app.get('/api/agent/cfo', (c) => withAgent(c, (agent) => agentRead.cfo(agent)));
+  app.get('/api/agent/budget', (c) => withAgent(c, (agent) => agentRead.budget(agent)));
+  app.post('/api/agent/budget/proposals', (c) => withBody(c, (agent, body) => agentRead.proposeBudget(agent, body)));
+  app.get('/api/agent/envelopes', (c) => withAgent(c, (agent) => agentRead.envelopes(agent)));
+  app.get('/api/agent/events', (c) =>
+    withAgent(c, (agent) => agentRead.events(agent, { after: c.req.query('after'), limit: c.req.query('limit') })));
+
+  app.get('/api/agent/observations', (c) => withAgent(c, (agent) => agentRead.observations(agent, {
+    kind: c.req.query('kind'), since: c.req.query('since'), limit: c.req.query('limit'),
+  })));
+
+  if (!fitness) return;
+
+  /** Training data is health data: the person's own switch applies to reading and writing it. */
+  const shared = (agent: ReadAgent) => agentRead.sharing.effective(agent.memberId, agent.name, 'health').level === 'on';
+  const NOT_SHARED: ReadResult = { status: 403, body: { error: 'not_shared' } };
 
   // The same view the person's phone shows, so an assistant says exactly what the app says.
   app.get('/api/agent/fitness/coach', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : agentRead.coach(agent)));

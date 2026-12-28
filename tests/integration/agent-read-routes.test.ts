@@ -84,6 +84,20 @@ describe('read-only assistant routes', () => {
     expect((await get('/api/agent/transactions', MAMBA_TOKEN)).status).toBe(200);
   });
 
+  it('lets a finance token read the budget and propose, and nobody else', async () => {
+    db.prepare(`INSERT INTO envelopes (id, name, owner, monthly_target_cents, budget, created_at)
+      VALUES ('food', 'Food', 'alex', 60000, '{"kind":"everyday","categories":[],"since":"2026-12","position":0}', 0)`).run();
+    const propose = (token: string, body: unknown) => app.request('/api/agent/budget/proposals', { method: 'POST', headers: bearer(token), body: JSON.stringify(body) });
+    const idea = { reason: 'Food has been lower', changes: [{ id: 'food', monthlyCents: 50000 }] };
+    expect((await get('/api/agent/budget', CHRIS_TOKEN)).status).toBe(403);
+    expect((await propose(CHRIS_TOKEN, idea)).status).toBe(403);
+    expect((await propose(MAMBA_TOKEN, { ...idea, changes: [{ id: 'other', monthlyCents: 1 }] })).status).toBe(404);
+    expect((await propose(MAMBA_TOKEN, { reason: '', changes: [] })).status).toBe(400);
+    expect((await propose(MAMBA_TOKEN, idea)).status).toBe(201);
+    const body = await (await get('/api/agent/budget', MAMBA_TOKEN)).json();
+    expect(body).toMatchObject({ safe: { cents: null }, lines: [{ plannedCents: 60000 }], proposals: [{ from: 'mamba', lines: [{ monthlyCents: 50000 }] }] });
+  });
+
   it('reports presence without coordinates', async () => {
     let body = await (await get('/api/agent/presence', CHRIS_TOKEN)).json();
     expect(body.state).toBe('unknown');

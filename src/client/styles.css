@@ -1466,3 +1466,22 @@ h2,
 
 /* Long addresses inside setup steps wrap on a phone. */
 .conn-setup, .conn-setup * { min-width: 0; overflow-wrap: anywhere; }
+
+/* Budget */
+.budget-totals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0; padding: 12px 0; border-block: 1px solid var(--line); }
+.budget-totals dd { margin: 0; font-weight: 700; font-size: 18px; }
+.budget-line { border-bottom: 1px solid var(--line); }
+.budget-line > button { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 12px 0; border: 0; background: none; text-align: left; cursor: pointer; }
+.budget-bar { grid-column: 1 / -1; height: 8px; background: var(--wash); }
+.budget-bar i { display: block; height: 100%; background: var(--ink); }
+.budget-bar i.over { background: var(--accent); }
+.budget-line > button > span:last-child { justify-self: end; text-decoration: underline; text-underline-offset: 3px; }
+.budget > .link-btn { align-self: flex-start; }
+.budget h3 { margin: 20px 0 0; }
+.budget-propose { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.budget-propose label .home-muted { display: block; }
+.budget-propose > span { white-space: nowrap; }
+.budget-propose input { width: 88px; min-height: 44px; border: 2px solid var(--ink-3); border-radius: 8px; padding: 0 8px; background: var(--paper); font-size: 16px; text-align: right; }
+.budget-sum { font-size: 20px; margin: 16px 0 4px; }
+.budget .cfo-form-actions { margin-top: 16px; }
+.budget p > .link-btn { padding: 0; min-height: 0; display: inline; font-size: inherit; }

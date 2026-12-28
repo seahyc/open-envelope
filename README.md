@@ -467,6 +467,8 @@ The optional last field lists the phone agents (names in `PHONE_AGENTS`) whose a
 | `location` | `GET /api/agent/location?hours=24` | The last point (coordinates, battery, motion, network) and place visits in the window |
 | `finance` | `GET /api/agent/transactions?days=7&limit=50` | Transactions with account and envelope names |
 | `finance` | `GET /api/agent/envelopes` | Envelopes and monthly targets |
+| `finance` | `GET /api/agent/budget` | The budget the person sees. `safe.cents` is an upper limit, or null when nothing has been seen this month; quote `partial.note` with it |
+| `finance` | `POST /api/agent/budget/proposals` | `{"reason", "changes": [{"id", "monthlyCents"}]}` for lines already in the budget. Changes nothing until the person accepts it in the app; a newer one replaces that assistant's last |
 | `shared-finance` | `GET /api/agent/transactions`, `GET /api/agent/envelopes` | Only the household's shared money: what `AGENT_SHARED_FINANCE` names (below). Nothing when it is empty |
 | `events` | `GET /api/agent/events?after=<cursor>&limit=100` | Change feed, oldest first: `location.arrived`, `location.left`, `location.point` (first point in each 15 minutes and every motion change), `phone.answer` (only for the token's listed phone agents), and logged training (`fitness.set`, `fitness.workout`). Resume with `next`; `more: true` means read again now |
 | `fitness` | `GET /api/agent/fitness/summary?days=60` | Profile, gym calibrations, planned sessions, days trained, the latest set per exercise, latest body metrics |
@@ -621,8 +623,11 @@ This runs gitleaks before each commit.
 
 ### Budget
 
-- `GET /api/budget/:month` - Get budget for month (YYYY-MM)
-- `POST /api/budget/allocate` - Allocate amount to envelope
+- `GET /api/budget` - This month: planned, spent and left per line, the most that is safe to spend, what is missing, and open proposals (`?again=1` adds a fresh one from history)
+- `POST /api/budget/start` - Accept the proposal from history (`{"amounts": {"<line name>": cents}}`)
+- `PUT /api/budget/lines/:id` - Change a line's monthly amount (`{"monthlyCents"}`)
+- `POST /api/budget/move` - Cover an overspend from another line, this month only (`{"fromId", "toId", "cents"}`)
+- `POST /api/budget/proposals/:id/accept` or `/dismiss` - Decide on an assistant's proposal
 - `GET /api/envelopes` - List envelopes
 - `POST /api/envelopes` - Create envelope
 
@@ -761,9 +766,9 @@ Household financial data belongs to the member with `role = 'owner'`. Another me
 
 Owner-only sharing switch: `GET /api/household/sharing` and `PUT /api/household/sharing` with `{ "memberId": "...", "kind": "finance", "level": "on" | "off" }`.
 
-Read routes refused to an unshared member: `GET /api/cfo`, `/api/cfo/balance-suggestions`, `/api/accounts`, `/api/transactions`, `/api/envelopes`, `/api/budget/:month`, `/api/review`, `/api/review-queue`, `/api/pipeline/graph`, `/api/pipeline/status`, `/api/orders/status`, `/api/transfers`, `/api/reconcile/:accountId/periods`, `/api/connections/sms`.
+Read routes refused to an unshared member: `GET /api/cfo`, `/api/cfo/balance-suggestions`, `/api/accounts`, `/api/transactions`, `/api/envelopes`, `/api/budget`, `/api/review`, `/api/review-queue`, `/api/pipeline/graph`, `/api/pipeline/status`, `/api/orders/status`, `/api/transfers`, `/api/reconcile/:accountId/periods`, `/api/connections/sms`.
 
-Write routes that stay owner-only even after sharing: `POST /api/cfo/places`, `/api/cfo/places/:id/balance`, `/api/cfo/places/:id/close`, `/api/accounts`, `/api/envelopes`, `/api/budget/allocate`, `/api/transactions/:id/categorize`, `/api/transactions/:id/resolve`, `/api/review/bulk`, `/api/review/undo`, `/api/review/:id/resolve`, `/api/review/:id/enrich`, `/api/review/:id/payee-note`, `/api/import`, `/api/pipeline/seed-synthetic`, `/api/process-observations/:accountId`, `/api/reconcile/:accountId/periods`, `/api/reconcile/periods/:periodId`, `/api/transfers/detect`, `/api/context/links/:id/confirm`, `/api/context/links/:id/reject`.
+Write routes that stay owner-only even after sharing: `POST /api/cfo/places`, `/api/cfo/places/:id/balance`, `/api/cfo/places/:id/close`, `/api/accounts`, `/api/envelopes`, `/api/budget/start`, `/api/budget/lines/:id`, `/api/budget/move`, `/api/budget/proposals/:id/accept`, `/api/budget/proposals/:id/dismiss`, `/api/transactions/:id/categorize`, `/api/transactions/:id/resolve`, `/api/review/bulk`, `/api/review/undo`, `/api/review/:id/resolve`, `/api/review/:id/enrich`, `/api/review/:id/payee-note`, `/api/import`, `/api/pipeline/seed-synthetic`, `/api/process-observations/:accountId`, `/api/reconcile/:accountId/periods`, `/api/reconcile/periods/:periodId`, `/api/transfers/detect`, `/api/context/links/:id/confirm`, `/api/context/links/:id/reject`.
 
 Always owner-only: `GET /api/household/export`, `GET/PUT /api/household/sharing`, `POST /api/household/delete`, `GET /api/connections/mail-poll`.
 

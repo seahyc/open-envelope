@@ -14,6 +14,7 @@ import { isRedacted, supersedeAlert } from './services/superseded-alert.js';
 import { CfoService } from './services/cfo-service.js';
 import { PlanSettingsStore } from './services/levels.js';
 import { SortingService } from './services/sorting-service.js';
+import { registerBudgetRoutes } from './routes/budget.js';
 import { registerCfoRoutes } from './routes/cfo.js';
 import { loadConfig } from './lib/config.js';
 import { runBackgroundJob } from './lib/background-job.js';
@@ -596,6 +597,7 @@ app.get('/api/review-queue', (c) => {
   return c.json({ items: queue, count: queue.length });
 });
 
+registerBudgetRoutes(app, budgetService);
 registerCfoRoutes(app, cfoService, new PlanSettingsStore(db), new SortingService(db, pipelineService.categoriser.schema));
 
 app.get('/api/review', (c) => {
@@ -1351,20 +1353,6 @@ app.post('/api/envelopes', async (c) => {
   );
 
   return c.json({ id });
-});
-
-app.get('/api/budget/:month', (c) => {
-  const month = c.req.param('month');
-  const readyToAssign = budgetService.getReadyToAssign(month);
-  const allocations = budgetService.getAllocations(month);
-
-  return c.json({ readyToAssign, allocations });
-});
-
-app.post('/api/budget/allocate', async (c) => {
-  const body = await c.req.json();
-  budgetService.allocate(body.envelopeId, body.month, body.amountCents);
-  return c.json({ success: true });
 });
 
 app.post('/api/process-observations/:accountId', (c) => {

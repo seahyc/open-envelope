@@ -134,6 +134,9 @@ export interface CfoSnapshot {
 }
 
 interface YearOfSpending { months: string[]; byCategory: Map<string, number>; unsortedCents: number; totalCents: number }
+/** One payment that counts as spending. A refund is negative. */
+export interface Cost { month: string; cents: number; payee: string; category: string | null; text: string; at: number }
+interface Moved { inCents: number; unsortedInCents: number; costs: Cost[] }
 interface PeriodRow { start_date: number; end_date: number; opening_balance_cents: number; closing_balance_cents: number; status: string }
 interface Coverage { from: number; to: number; missingMonths: string[]; unreconciledMonths: string[]; latest: PeriodRow | null; startsAtZero: boolean }
 
@@ -146,11 +149,11 @@ export function addMonths(month: string, n: number): string {
   return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7);
 }
 
-function monthStart(month: string): number {
+export function monthStart(month: string): number {
   return Date.parse(`${month}-01T00:00:00Z`) - SGT_MS;
 }
 
-function monthName(month: string): string {
+export function monthName(month: string): string {
   return new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-SG', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
 
@@ -160,11 +163,11 @@ function monthRange(months: string[]): string {
   return first === last ? monthName(first) : `${monthName(first)} to ${monthName(last)}`;
 }
 
-function dayName(ts: number): string {
+export function dayName(ts: number): string {
   return new Date(ts).toLocaleDateString('en-SG', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Singapore' });
 }
 
-function monthsBetween(from: string, to: string): string[] {
+export function monthsBetween(from: string, to: string): string[] {
   const out: string[] = [];
   for (let m = from; m <= to && out.length < 240; m = addMonths(m, 1)) out.push(m);
   return out;
@@ -227,7 +230,7 @@ export class CfoService {
     const spend = flow.monthlyOutCents !== null && flow.monthlyOutCents > 0 ? flow.monthlyOutCents : null;
     const runwayMonths = cashCents !== null && spend ? Math.max(0, cashCents / spend) : null;
 
-    const { year, ...shown } = flow;
+    const { year, costs: _costs, isOneOff: _isOneOff, ...shown } = flow;
     const unsortedShare = year.totalCents > 0 ? year.unsortedCents / year.totalCents : 0;
     const provisional = [
       ...(!flow.complete ? ['Some recent months or accounts are missing.'] : []),
@@ -273,6 +276,18 @@ export class CfoService {
       action,
       places,
       folder: this.folder(household, expected),
+    };
+  }
+
+  /** What the budget is made from: the complete months' costs, the costs since `from`, and what tells a one-off apart. */
+  spending(from: string, household = hh()): { months: CfoMonth[]; past: Cost[]; recent: Cost[]; isOneOff: (cost: Cost) => boolean; accounts: CfoPlace[] } {
+    const ledger = this.ledgerPlaces(household, this.latestExpectedMonth(this.now()));
+    const { months, costs, isOneOff } = this.flow(household, ledger, this.latestExpectedMonth(this.now()), []);
+    const accounts = ledger.map((row) => row.place).filter((place) => place.kind === 'cash' || place.kind === 'card');
+    return {
+      months, isOneOff, accounts,
+      past: costs.filter((cost) => months.some((row) => row.month === cost.month)),
+      recent: monthsBetween(from, monthOf(this.now())).flatMap((month) => this.moved(household, accounts, month).costs),
     };
   }
 
@@ -449,57 +464,67 @@ export class CfoService {
     return rows.map((row) => `what you bought with the large payment on ${dayName(row.timestamp)}`);
   }
 
+  /** Income and costs in one month, whether or not the month is complete. Own transfers are neither. */
+  private moved(household: string, accounts: CfoPlace[], month: string): Moved {
+    const cardIds = new Set(accounts.filter((place) => place.kind === 'card').map((place) => place.id));
+    const rows = this.db.prepare(`
+      SELECT account_id, amount_cents, category, merchant_text, timestamp,
+        (SELECT MAX(p.reimbursed_cents) FROM payslips p WHERE p.transaction_id = transactions.id) AS reimbursed_cents
+      FROM transactions
+      WHERE household_id = ? AND timestamp >= ? AND timestamp < ? AND linked_transaction_id IS NULL
+        AND account_id IN (${accounts.map(() => '?').join(',')})
+    `).all(household, monthStart(month), monthStart(addMonths(month, 1)), ...accounts.map((place) => place.id)) as Array<{ account_id: string; amount_cents: number; category: string | null; merchant_text: string; timestamp: number; reimbursed_cents: number | null }>;
+    const out: Moved = { inCents: 0, unsortedInCents: 0, costs: [] };
+    for (const tx of rows) {
+      const kind = flowKind(tx.category, tx.amount_cents, tx.merchant_text, cardIds.has(tx.account_id));
+      // Costs the employer paid back with the salary are not income.
+      if (kind === 'in') out.inCents += tx.amount_cents - (tx.reimbursed_cents ?? 0);
+      else if (kind === 'out' || kind === 'unsorted-out') {
+        out.costs.push({ month, cents: -tx.amount_cents, payee: normalizeMerchantKey(tx.merchant_text) || tx.merchant_text, category: tx.category, text: tx.merchant_text, at: tx.timestamp });
+      } else if (kind === 'unsorted-in') out.unsortedInCents += tx.amount_cents;
+    }
+    return out;
+  }
+
   /** Months in which every cash and card account is proved complete, and what moved in them. */
-  private flow(household: string, ledger: Array<{ place: CfoPlace; coverage: Coverage }>, expected: string, leavesOut: string[]): CfoSnapshot['flow'] & { year: YearOfSpending } {
+  private flow(household: string, ledger: Array<{ place: CfoPlace; coverage: Coverage }>, expected: string, leavesOut: string[]): CfoSnapshot['flow'] & { year: YearOfSpending; costs: Cost[]; isOneOff: (cost: Cost) => boolean } {
     const spending = ledger.filter((row) => row.place.kind === 'cash' || row.place.kind === 'card');
     const covered = spending.filter((row) => row.coverage.latest);
     const months: CfoMonth[] = [];
-    const spent: Array<{ row: CfoMonth; cents: number; payee: string; category: string | null; text: string }> = [];
+    const spent: Cost[] = [];
     if (covered.length > 0 && covered.length === spending.length) {
       // An account that opens on zero began then; any other has history we have not seen.
       const from = monthOf(Math.max(...covered.filter((r) => !r.coverage.startsAtZero).map((r) => r.coverage.from),
         covered.every((r) => r.coverage.startsAtZero) ? Math.min(...covered.map((r) => r.coverage.from)) : -Infinity));
-      const cardIds = new Set(spending.filter((r) => r.place.kind === 'card').map((r) => r.place.id));
       for (const month of monthsBetween(from, expected).slice(-36)) {
         const end = monthStart(addMonths(month, 1));
         // A card closes mid-month, so its next statement is what completes the month. Alerts are not proof.
         const proved = covered.every(({ place, coverage }) => !place.missingMonths.includes(month)
           && !place.unreconciledMonths.includes(month) && coverage.to >= end - EDGE_MS);
         if (!proved) continue;
-        const rows = this.db.prepare(`
-          SELECT account_id, amount_cents, category, merchant_text,
-            (SELECT MAX(p.reimbursed_cents) FROM payslips p WHERE p.transaction_id = transactions.id) AS reimbursed_cents
-          FROM transactions
-          WHERE household_id = ? AND timestamp >= ? AND timestamp < ? AND linked_transaction_id IS NULL
-            AND account_id IN (${spending.map(() => '?').join(',')})
-        `).all(household, monthStart(month), end, ...spending.map((r) => r.place.id)) as Array<{ account_id: string; amount_cents: number; category: string | null; merchant_text: string; reimbursed_cents: number | null }>;
-        const row: CfoMonth = { month, inCents: 0, outCents: 0, oneOffCents: 0, unsortedOutCents: 0, unsortedInCents: 0 };
-        for (const tx of rows) {
-          const kind = flowKind(tx.category, tx.amount_cents, tx.merchant_text, cardIds.has(tx.account_id));
-          // Costs the employer paid back with the salary are not income.
-          if (kind === 'in') row.inCents += tx.amount_cents - (tx.reimbursed_cents ?? 0);
-          else if (kind === 'out' || kind === 'unsorted-out') {
-            spent.push({ row, cents: -tx.amount_cents, payee: normalizeMerchantKey(tx.merchant_text) || tx.merchant_text, category: tx.category, text: tx.merchant_text });
-          } else if (kind === 'unsorted-in') row.unsortedInCents += tx.amount_cents;
-        }
-        months.push(row);
+        const { costs, ...money } = this.moved(household, spending.map((r) => r.place), month);
+        spent.push(...costs);
+        months.push({ month, ...money, outCents: 0, oneOffCents: 0, unsortedOutCents: 0 });
       }
     }
     const income = months.reduce((acc, m) => acc + m.inCents, 0) / Math.max(1, months.length);
     const large = income > 0 ? income * ONE_OFF_INCOME_SHARE : Infinity;
     const largeMonths = new Map<string, Set<string>>();
-    for (const { row, cents, payee } of spent) {
-      if (Math.abs(cents) > large) largeMonths.set(payee, (largeMonths.get(payee) ?? new Set()).add(row.month));
+    for (const { month, cents, payee } of spent) {
+      if (Math.abs(cents) > large) largeMonths.set(payee, (largeMonths.get(payee) ?? new Set()).add(month));
     }
+    const isOneOff = ({ cents, payee, text }: Cost) => (Math.abs(cents) > large && (largeMonths.get(payee)?.size ?? 0) < REGULAR_MONTHS)
+      || HOME_FIT_OUT.test(normalizeMerchantKey(text));
     const everyday: Array<{ month: string; category: string; cents: number }> = [];
-    for (const { row, cents, payee, category, text } of spent) {
-      const oneLarge = Math.abs(cents) > large && largeMonths.get(payee)!.size < REGULAR_MONTHS;
-      if (oneLarge || HOME_FIT_OUT.test(normalizeMerchantKey(text))) {
+    for (const cost of spent) {
+      const { month, cents, category } = cost;
+      const row = months.find((m) => m.month === month)!;
+      if (isOneOff(cost)) {
         row.oneOffCents += cents;
         continue;
       }
       row.outCents += cents;
-      if (category) everyday.push({ month: row.month, category, cents });
+      if (category) everyday.push({ month, category, cents });
       else row.unsortedOutCents += cents;
     }
     const basis = months.slice(-FLOW_MONTHS);
@@ -523,7 +548,7 @@ export class CfoService {
     // Income that is not sorted could be anything from pay to a loan, so more than a little of it blocks the averages.
     const complete = current && leavesOut.length === 0 && unsortedInCents <= totalIn * UNSORTED_IN_SHARE;
     return {
-      year,
+      year, costs: spent, isOneOff,
       months: yearMonths,
       basis: basis.map((m) => m.month),
       current,
