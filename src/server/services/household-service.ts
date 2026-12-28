@@ -20,7 +20,7 @@ const PERSONAL_TABLES = new Set([
   'member_calendar_feeds', 'calendar_events', 'push_subscriptions',
   'phone_devices', 'phone_prompts', 'phone_quiet_places',
   'fitness_sets', 'fitness_workouts', 'fitness_body_metrics', 'fitness_profile',
-  'fitness_gym_calibrations', 'fitness_plan_sessions',
+  'fitness_gym_calibrations', 'fitness_plan_sessions', 'fitness_programs', 'fitness_exercises',
 ]);
 
 export class HouseholdService {

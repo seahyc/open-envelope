@@ -13,6 +13,10 @@ const DAY_MS = 86_400_000;
 export const SHORT_SLEEP_MINUTES = 360;
 /** Resting heart rate this far above the person's own two-week median also does. */
 export const RAISED_HEART_BPM = 7;
+/** So does heart rate variability this far below the person's own two-week median. */
+export const LOW_VARIABILITY = 0.75;
+/** And the first session after this many days without one. */
+export const LONG_BREAK_DAYS = 14;
 const BASELINE_DAYS = 14;
 const BASELINE_MIN_DAYS = 5;
 export const PAIN_NOTE = 'If your knee or anything else hurts, stop and see a professional.';
@@ -25,17 +29,36 @@ export interface PlanExercise {
   rir: number;
   /** Null until the person has found their weight. */
   weightKg: number | null;
+  /** One line: why this weight and these reps. */
+  reason?: string;
+  /** Each working set, when they are not all the same. */
+  setTargets?: SetGoal[];
+  /** Set when the weight went up: the same lift without the increase, for a day that should be easier. */
+  held?: { reps: number; weightKg: number | null; setTargets?: SetGoal[] };
+  /** Rest between sets, in seconds. */
+  restS?: number;
+  /** Other exercises that fill the same place today. */
+  alternatives?: PlanExercise[];
+}
+
+export interface SetGoal {
+  reps: number;
+  weightKg: number | null;
 }
 
 export interface PlanSession {
   date: string;
   label: string;
   reason: string;
+  /** The program day it came from, so the coach can bring its numbers up to date. */
+  dayKey?: string;
   exercises: PlanExercise[];
 }
 
 export interface Plan {
   id: string;
+  /** The program the week was planned from. */
+  programId?: string;
   sessions: PlanSession[];
   acceptedAt?: number;
 }
@@ -48,6 +71,35 @@ export interface CoachScope {
 const isDate = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 const whole = (value: unknown, min: number, max: number): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+
+const isWeight = (value: unknown): value is number | null =>
+  value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1000);
+
+const goals = (value: unknown): SetGoal[] | undefined =>
+  Array.isArray(value) && value.length >= 1 && value.length <= 10
+    && value.every((g) => g && whole(g.reps, 1, 100) && isWeight(g.weightKg))
+    ? value.map((g) => ({ reps: g.reps, weightKg: g.weightKg })) : undefined;
+
+/** One exercise of a stored plan, or null when its numbers make no sense. Optional parts are dropped alone. */
+function parseExercise(raw: unknown, nested = false): PlanExercise | null {
+  const e = raw as Partial<PlanExercise> | null;
+  if (!e || typeof e.exercise !== 'string' || !whole(e.sets, 1, 10) || !whole(e.reps, 1, 100) || !whole(e.rir, 0, 10)
+    || !isWeight(e.weightKg)) return null;
+  const out: PlanExercise = { exercise: e.exercise, sets: e.sets, reps: e.reps, rir: e.rir, weightKg: e.weightKg };
+  if (typeof e.reason === 'string' && e.reason) out.reason = e.reason.slice(0, 300);
+  if (whole(e.restS, 1, 3600)) out.restS = e.restS;
+  const setTargets = goals(e.setTargets);
+  if (setTargets?.length === e.sets) out.setTargets = setTargets;
+  if (e.held && whole(e.held.reps, 1, 100) && isWeight(e.held.weightKg)) {
+    const held = goals(e.held.setTargets);
+    out.held = { reps: e.held.reps, weightKg: e.held.weightKg, ...(held?.length === e.sets ? { setTargets: held } : {}) };
+  }
+  if (!nested && Array.isArray(e.alternatives)) {
+    const others = e.alternatives.slice(0, 9).flatMap((a) => parseExercise(a, true) ?? []);
+    if (others.length) out.alternatives = others;
+  }
+  return out;
+}
 
 /** A stored plan, or null when it is not one; bad entries are dropped rather than shown. */
 export function parsePlan(json: string | undefined): Plan | null {
@@ -62,12 +114,14 @@ export function parsePlan(json: string | undefined): Plan | null {
   if (!plan || typeof plan.id !== 'string' || !Array.isArray(plan.sessions)) return null;
   const sessions = plan.sessions.flatMap((s) => {
     if (!s || !isDate(s.date) || !Array.isArray(s.exercises)) return [];
-    const exercises = s.exercises.filter((e) => e && typeof e.exercise === 'string' && whole(e.sets, 1, 10)
-      && whole(e.reps, 1, 100) && whole(e.rir, 0, 10)
-      && (e.weightKg === null || (typeof e.weightKg === 'number' && e.weightKg >= 0 && e.weightKg <= 1000)));
-    return [{ date: s.date, label: String(s.label ?? ''), reason: String(s.reason ?? ''), exercises }];
+    const exercises = s.exercises.flatMap((e) => parseExercise(e) ?? []);
+    return [{ date: s.date, label: String(s.label ?? ''), reason: String(s.reason ?? ''),
+      ...(typeof s.dayKey === 'string' ? { dayKey: s.dayKey } : {}), exercises }];
   });
-  return { id: plan.id, sessions, acceptedAt: plan.acceptedAt };
+  return {
+    id: plan.id, ...(typeof plan.programId === 'string' ? { programId: plan.programId } : {}),
+    sessions, acceptedAt: plan.acceptedAt,
+  };
 }
 
 function stored(db: Database.Database, memberId: string, key: 'plan' | 'plan_draft'): Plan | null {
@@ -103,10 +157,35 @@ export function acceptPlan(
       VALUES (?, ?, 'plan', ?, ?, ?)
       ON CONFLICT(member_id, key) DO UPDATE SET value_json = excluded.value_json,
         updated_at = excluded.updated_at, updated_by = excluded.updated_by
-    `).run(who.householdId, who.memberId, JSON.stringify({ id, sessions, acceptedAt: now }), now, by);
+    `).run(who.householdId, who.memberId, JSON.stringify({ ...draft, sessions, acceptedAt: now }), now, by);
     db.prepare("DELETE FROM fitness_profile WHERE member_id = ? AND key = 'plan_draft'").run(who.memberId);
     return 'accepted';
   })();
+}
+
+const median = (values: number[]): number => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length / 2;
+  return sorted.length % 2 ? sorted[Math.floor(mid)]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+};
+
+/** Today's reading beside the person's own recent days; null without today's or without enough days before it. */
+function againstUsual(
+  db: Database.Database, memberId: string, kind: string, now: number, tzOffsetMinutes: number,
+): { today: number; usual: number } | null {
+  const rows = db.prepare(`
+    SELECT observed_at, value FROM personal_observations
+    WHERE member_id = ? AND kind = ? AND observed_at >= ? AND observed_at <= ? AND value IS NOT NULL ORDER BY observed_at
+  `).all(memberId, kind, now - (BASELINE_DAYS + 1) * DAY_MS, now) as Array<{ observed_at: number; value: number }>;
+  const byDay = new Map<string, number[]>();
+  for (const r of rows) {
+    const d = localDay(r.observed_at, tzOffsetMinutes);
+    byDay.set(d, [...(byDay.get(d) ?? []), r.value]);
+  }
+  const today = byDay.get(localDay(now, tzOffsetMinutes));
+  byDay.delete(localDay(now, tzOffsetMinutes));
+  if (!today || byDay.size < BASELINE_MIN_DAYS) return null;
+  return { today: median(today), usual: median([...byDay.values()].map(median)) };
 }
 
 /** Why today should be easier. Unknown values give no reason: nothing is guessed. */
@@ -115,24 +194,50 @@ function easierBecause(
 ): string[] {
   const reasons: string[] = [];
   if (sleepMinutes !== null && sleepMinutes < SHORT_SLEEP_MINUTES) reasons.push('short sleep');
-  const rows = db.prepare(`
-    SELECT observed_at, value FROM personal_observations
-    WHERE member_id = ? AND kind = 'resting_heart_rate' AND observed_at >= ? AND value IS NOT NULL ORDER BY observed_at
-  `).all(memberId, now - (BASELINE_DAYS + 1) * DAY_MS) as Array<{ observed_at: number; value: number }>;
-  const byDay = new Map(rows.map((r) => [localDay(r.observed_at, tzOffsetMinutes), r.value]));
-  const today = byDay.get(localDay(now, tzOffsetMinutes));
-  byDay.delete(localDay(now, tzOffsetMinutes));
-  const before = [...byDay.values()].sort((a, b) => a - b);
-  if (today !== undefined && before.length >= BASELINE_MIN_DAYS) {
-    const mid = before.length / 2;
-    const median = before.length % 2 ? before[Math.floor(mid)]! : (before[mid - 1]! + before[mid]!) / 2;
-    if (today - median >= RAISED_HEART_BPM) reasons.push('resting heart rate above your usual');
-  }
+  const heart = againstUsual(db, memberId, 'resting_heart_rate', now, tzOffsetMinutes);
+  if (heart && heart.today - heart.usual >= RAISED_HEART_BPM) reasons.push('resting heart rate above your usual');
+  const variability = againstUsual(db, memberId, 'hrv_sdnn', now, tzOffsetMinutes);
+  if (variability && variability.today <= variability.usual * LOW_VARIABILITY) reasons.push('heart rate variability below your usual');
+  const today = localDay(now, tzOffsetMinutes);
+  const last = db.prepare(`
+    SELECT MAX(d) AS d FROM (
+      SELECT MAX(performed_on) AS d FROM fitness_sets WHERE member_id = @memberId AND performed_on < @today
+      UNION ALL SELECT MAX(date((started_at + @offset) / 1000, 'unixepoch')) FROM fitness_workouts
+        WHERE member_id = @memberId AND activity LIKE '%strength%' AND date((started_at + @offset) / 1000, 'unixepoch') < @today
+    )
+  `).get({ memberId, today, offset: tzOffsetMinutes * 60_000 }) as { d: string | null };
+  const away = last.d === null ? 0 : Math.round((Date.parse(today) - Date.parse(last.d)) / DAY_MS);
+  if (away >= LONG_BREAK_DAYS) reasons.push(`${away} days since your last session`);
   return reasons;
 }
 
-/** Fewer sets and more in reserve. Never more weight, reps or sets. */
-const eased = (e: PlanExercise): PlanExercise => ({ ...e, sets: Math.max(1, e.sets - 1), rir: e.rir + 1 });
+/** One set fewer, more in reserve, and no increase in weight. Never more weight or sets. */
+function eased(e: PlanExercise, because: string): PlanExercise {
+  const base = e.held ? { ...e, ...e.held, setTargets: e.held.setTargets } : e;
+  const sets = Math.max(1, e.sets - 1);
+  return {
+    ...base,
+    held: undefined,
+    sets,
+    rir: Math.min(10, e.rir + 1),
+    setTargets: base.setTargets?.slice(0, sets),
+    ...(e.reason ? { reason: `Easier for ${because}: ${e.held ? 'the increase waits' : 'same weight'}${sets < e.sets ? ', one set fewer' : ''}.` } : {}),
+    alternatives: e.alternatives?.map((a) => eased(a, because)),
+  };
+}
+
+/** What the phone needs: `held` is only for working out an easier day, and every exercise lists its sets done. */
+function shown({ held: _held, alternatives, ...e }: PlanExercise) {
+  return alternatives ? { ...e, alternatives: alternatives.map(({ held: _other, ...a }) => ({ ...a, logged: [] })) } : e;
+}
+
+/** Doing an alternative puts it in the exercise's place for the day. */
+function chosen(e: PlanExercise, done: Set<string>): PlanExercise {
+  const { alternatives = [], ...first } = e;
+  if (done.has(e.exercise.toLowerCase())) return e;
+  const other = alternatives.find((a) => done.has(a.exercise.toLowerCase()));
+  return other ? { ...other, alternatives: [first, ...alternatives.filter((a) => a !== other)] } : e;
+}
 
 export function coachView(
   db: Database.Database, memberId: string, sleepMinutes: number | null, now: number, tzOffsetMinutes: number,
@@ -150,7 +255,7 @@ export function coachView(
 
   const sets = db.prepare(`
     SELECT exercise, weight_kg, reps, source, source_ref FROM fitness_sets
-    WHERE member_id = ? AND performed_on = ? ORDER BY COALESCE(performed_at, created_at), created_at, rowid
+    WHERE member_id = ? AND performed_on = ? AND kind = 'working' ORDER BY COALESCE(performed_at, created_at), created_at, rowid
   `).all(memberId, today) as Array<{ exercise: string; weight_kg: number; reps: number; source: string; source_ref: string | null }>;
   const midnight = Math.floor((now + tzOffsetMinutes * 60_000) / DAY_MS) * DAY_MS - tzOffsetMinutes * 60_000;
   const workouts = (db.prepare(`
@@ -166,12 +271,14 @@ export function coachView(
     : planned[0]?.planned_on === today
       ? plan?.sessions.find((s) => s.date === today) ?? { date: today, label: planned[0].label ?? 'Training', reason: '', exercises: [] }
       : undefined;
+  const done = new Set(sets.map((s) => s.exercise));
+  const because = reasons.join(' and ');
   const session = detail && {
     date: detail.date,
     label: detail.label,
     reason: detail.reason,
-    exercises: (reasons.length ? detail.exercises.map(eased) : detail.exercises).map((e) => ({
-      ...e,
+    exercises: detail.exercises.map((e) => chosen(reasons.length ? eased(e, because) : e, done)).map((e) => ({
+      ...shown(e),
       logged: sets.filter((s) => s.exercise === e.exercise.toLowerCase()).map((s) => ({
         weightKg: s.weight_kg, reps: s.reps, key: s.source === 'companion' ? s.source_ref : null,
       })),

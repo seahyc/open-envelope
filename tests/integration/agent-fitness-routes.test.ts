@@ -136,4 +136,66 @@ describe('assistant fitness routes', () => {
     const rest = await (await call('GET', `/api/agent/events?after=${paged.next}`, FEED)).json();
     expect(rest.events.map((e: { kind: string }) => e.kind)).toEqual(['fitness.set']);
   });
+
+  const day = (name: string, weightKg = 40) => ({
+    key: name.toLowerCase(), name, weekdays: [1], notes: null,
+    slots: [[
+      { exercise: 'Bench Press', group: 'I', restS: 120, notes: null, sets: [
+        { kind: 'warmup', reps: 10, durationS: null, weightKg: 20 }, { kind: 'working', reps: 8, durationS: null, weightKg }] },
+      { exercise: 'Machine Press', group: 'II', restS: null, notes: null, sets: [{ kind: 'working', reps: 8, durationS: null, weightKg: null }] },
+    ]],
+  });
+  const program = (over: object = {}) => ({
+    source: 'otherapp', programs: [{ sourceRef: 'p1', name: 'Full body', position: 1, status: 'live', days: [day('Monday')], ...over }],
+  });
+
+  it('copies a program exactly, once, and never over a change made here', async () => {
+    const send = async (body: unknown) => (await call('POST', '/api/agent/fitness/programs/import', WRITER, body)).json();
+    expect(await send(program())).toEqual({ inserted: 1, updated: 0, unchanged: 0, kept: 0 });
+    expect(await send(program())).toEqual({ inserted: 0, updated: 0, unchanged: 1, kept: 0 });
+    expect(await send(program({ days: [day('Monday', 45)] }))).toMatchObject({ updated: 1 });
+    const read = async () => (await (await call('GET', '/api/agent/fitness/programs', READER)).json()).programs;
+    expect(await read()).toMatchObject([{ name: 'Full body', status: 'live', days: [day('Monday', 45)] }]);
+    db.prepare("UPDATE fitness_programs SET updated_by = 'companion'").run();
+    expect(await send(program())).toMatchObject({ kept: 1 });
+    expect((await read())[0].days).toEqual([day('Monday', 45)]);
+  });
+
+  it('refuses a second live program and a half-readable one', async () => {
+    const send = (body: unknown) => call('POST', '/api/agent/fitness/programs/import', WRITER, body);
+    await send(program());
+    expect((await send(program({ sourceRef: 'p2' }))).status).toBe(400);
+    expect((await send(program({ days: [{ ...day('Monday'), slots: [[{ exercise: 'x', sets: [{ kind: 'drop' }] }]] }] }))).status).toBe(400);
+    expect((await call('POST', '/api/agent/fitness/programs/import', READER, program())).status).toBe(403);
+    expect((await call('GET', '/api/agent/fitness/programs', NONE)).status).toBe(403);
+  });
+
+  it('keeps programs, exercises and history behind the health switch', async () => {
+    const service = new AgentReadService(db, () => now, null);
+    service.sharing.set('alex', 'coach', 'health', 'off');
+    for (const path of ['programs', 'exercises', 'sets', 'body']) {
+      expect((await call('GET', `/api/agent/fitness/${path}`, READER)).status, path).toBe(403);
+    }
+  });
+
+  it('stores what an exercise needs and trains', async () => {
+    const list = { source: 'otherapp', exercises: [{ name: 'Bench Press', equipment: ['barbell'], primary: ['chest'], secondary: ['triceps'], notes: null }] };
+    await call('POST', '/api/agent/fitness/exercises/import', WRITER, list);
+    await call('POST', '/api/agent/fitness/exercises/import', WRITER, list);
+    expect((await (await call('GET', '/api/agent/fitness/exercises', READER)).json()).exercises)
+      .toEqual([{ ...list.exercises[0], source: 'otherapp' }]);
+  });
+
+  it('keeps imported history out of the event feed and out of the plan', async () => {
+    const old = { exercise: 'Plank', weightKg: 0, reps: 0, durationS: 45, kind: 'warmup', session: 'Monday', performedOn: '2023-01-10', sourceRef: 'a' };
+    await call('POST', '/api/agent/fitness/sets', WRITER, { source: 'otherapp', history: true, sets: [old] });
+    expect((await (await call('GET', '/api/agent/events?limit=10', FEED)).json()).events).toEqual([]);
+    const list = await (await call('GET', '/api/agent/fitness/sets?days=3660', READER)).json();
+    expect(list.sets).toMatchObject([{ exercise: 'plank', kind: 'warmup', durationS: 45, session: 'Monday' }]);
+    const summary = await (await call('GET', '/api/agent/fitness/summary', READER)).json();
+    expect(summary.plan).toEqual([]);
+    now += 1000;
+    await call('POST', '/api/agent/fitness/sets', WRITER, { sets: [{ exercise: 'squat', weightKg: 60, reps: 5, performedOn: '2026-12-11' }] });
+    expect((await (await call('GET', '/api/agent/events?limit=10', FEED)).json()).events).toHaveLength(1);
+  });
 });

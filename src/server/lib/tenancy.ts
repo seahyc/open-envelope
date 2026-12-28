@@ -68,6 +68,8 @@ export const TENANT_TABLES = [
   'fitness_profile',
   'fitness_gym_calibrations',
   'fitness_plan_sessions',
+  'fitness_programs',
+  'fitness_exercises',
   'wealth_places',
   'wealth_balances',
   'plan_settings',

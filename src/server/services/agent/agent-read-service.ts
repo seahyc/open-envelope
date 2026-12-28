@@ -582,11 +582,12 @@ export class AgentReadService {
       });
     }
 
+    // Imported history is not news, so it never enters the feed.
     // Logged training: sets (kind order 2) and workouts (3), when they were written.
     const afterKind = (k: number) => `(created_at > ? OR (created_at = ? AND (? < ${k} OR (? = ${k} AND id > ?))))`;
     const sets = this.db.prepare(`
       SELECT id, created_at, performed_on, performed_at, exercise, gym, weight_kg, reps, rir, source FROM fitness_sets
-      WHERE member_id = ? AND ${afterKind(2)} ORDER BY created_at, id LIMIT ?
+      WHERE member_id = ? AND history = 0 AND ${afterKind(2)} ORDER BY created_at, id LIMIT ?
     `).all(agent.memberId, after.at, after.at, after.kind, after.kind, after.id, limit) as Array<Record<string, unknown>>;
     for (const s of sets) {
       events.push({

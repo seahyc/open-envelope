@@ -107,6 +107,16 @@ describe('the training coach on the phone', () => {
     expect((await call('POST', '/api/agent/fitness/plan/accept', bearer('mamba'), { id: 'old' })).status).toBe(409);
   });
 
+  it('keeps where an accepted week came from, so its numbers can be brought up to date', async () => {
+    const lift = { ...exercise, reason: 'Same weight.', held: { reps: 10, weightKg: 37.5 }, restS: 90 };
+    const week = { id: 'program-1', programId: 'fp-1', sessions: [{ date: '2026-12-12', label: 'Monday', reason: 'x', dayKey: 'mon', exercises: [lift] }] };
+    await propose(week);
+    await call('POST', '/api/ingest/phone/coach/accept', basic('a-phone'), { id: 'program-1' });
+    const summary = (await (await call('GET', '/api/agent/fitness/summary', bearer('mamba'))).json()) as any;
+    expect(summary.profile.plan).toEqual({ ...week, acceptedAt: START });
+    expect(summary.profile.plan_draft).toBeUndefined();
+  });
+
   it('logs a set once per tap and takes it back', async () => {
     await propose();
     const tap = () => call('POST', '/api/ingest/phone/coach/sets', basic('a-phone'),
@@ -144,6 +154,48 @@ describe('the training coach on the phone', () => {
     db.prepare('DELETE FROM personal_observations WHERE observed_at = ?').run(START);
     observe('resting_heart_rate', 58, START - 60_000);
     expect((await coach()).easier).toEqual(['resting heart rate above your usual']);
+  });
+
+  it('holds back an increase, and one set, on a day the body or a long break says so', async () => {
+    const raised = {
+      ...exercise, weightKg: 42.5, reps: 8, reason: 'All sets reached 10 last time.', restS: 120,
+      held: { reps: 10, weightKg: 40 },
+      alternatives: [{ ...exercise, exercise: 'machine press', weightKg: 30, reason: 'Same weight.' }],
+    };
+    await propose({ id: 'week-2', sessions: [{ date: '2026-12-12', label: 'Upper', reason: '', exercises: [raised] }] });
+    const first = async () => (await coach()).session.exercises[0];
+    expect(await first()).toMatchObject({ weightKg: 42.5, reps: 8, sets: 3, reason: 'All sets reached 10 last time.', restS: 120 });
+    expect((await first()).held).toBeUndefined();
+
+    for (let day = 1; day <= 5; day += 1) observe('hrv_sdnn', 60, START - day * DAY);
+    observe('hrv_sdnn', 50, START - 60_000);
+    expect((await coach()).easier).toEqual([]);
+    db.prepare('UPDATE personal_observations SET value = 40 WHERE observed_at = ?').run(START - 60_000);
+    expect(await first()).toMatchObject({
+      weightKg: 40, reps: 10, sets: 2, rir: 3,
+      reason: 'Easier for heart rate variability below your usual: the increase waits, one set fewer.',
+      alternatives: [{ exercise: 'machine press', weightKg: 30, sets: 2, logged: [] }],
+    });
+
+    db.prepare('DELETE FROM personal_observations').run();
+    const lifted = (on: string) => call('POST', '/api/agent/fitness/sets', bearer('mamba'),
+      { sets: [{ exercise: 'bench press', weightKg: 40, reps: 10, performedOn: on }] });
+    await lifted('2026-11-28');
+    expect((await coach()).easier).toEqual(['14 days since your last session']);
+    await lifted('2026-11-29');
+    expect((await coach()).easier).toEqual([]);
+  });
+
+  it('puts an alternative he does in the exercise\'s place, and leaves warm-ups out of the count', async () => {
+    const withOther = { ...exercise, alternatives: [{ ...exercise, exercise: 'Machine Press', weightKg: 30 }] };
+    await propose({ id: 'week-3', sessions: [{ date: '2026-12-12', label: 'Upper', reason: '', exercises: [withOther] }] });
+    const log = (kind: string, name: string) => call('POST', '/api/agent/fitness/sets', bearer('mamba'),
+      { sets: [{ exercise: name, weightKg: 20, reps: 10, performedOn: '2026-12-12', kind }] });
+    await log('warmup', 'machine press');
+    expect((await coach()).session.exercises[0]).toMatchObject({ exercise: 'bench press', logged: [] });
+    await log('working', 'machine press');
+    const [shown] = (await coach()).session.exercises;
+    expect(shown).toMatchObject({ exercise: 'Machine Press', logged: [{ weightKg: 20 }], alternatives: [{ exercise: 'bench press' }] });
   });
 
   it('keeps one person\'s training from the other and from a reader without health', async () => {
