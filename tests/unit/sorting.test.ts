@@ -45,6 +45,16 @@ describe('sorting by evidence', () => {
     expect(isPerson('ABXX CDXX OTHR gift')).toBe(true);
   });
 
+  it('knows more well-known businesses, but leaves a masked name alone', () => {
+    const online = pay('PINDUODUO', -20_00);
+    const noodles = pay('ACME UDON HOUSE', -10_00);
+    const person = pay('ACME UDXX OTHR', -30_00);
+    sorting.settle();
+    expect(category(online)).toMatch(/retail/);
+    expect(category(noodles)).toMatch(/food/);
+    expect(category(person)).toBeNull();
+  });
+
   it('settles a known business and leaves an unknown one unsorted', () => {
     const known = pay('LAZADA SINGAPORE', -20_00);
     const unknown = pay('JOLLY JOINERY', -900_00);
