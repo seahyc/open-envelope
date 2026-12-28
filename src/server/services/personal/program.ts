@@ -27,6 +27,8 @@ export interface ProgramDay {
   /** 1 is Monday, 7 is Sunday. */
   weekdays: number[];
   notes: string | null;
+  /** Something short for any of its weekdays, beside the day's training rather than instead of it. */
+  optional?: true;
   slots: ProgramChoice[][];
 }
 
@@ -63,6 +65,7 @@ export function parseDays(value: unknown): ProgramDay[] {
       name: text(day.name, `days[${d}].name`),
       weekdays: weekdays as number[],
       notes: maybeText(day.notes, `days[${d}].notes`, 2000),
+      ...(day.optional === true ? { optional: true as const } : {}),
       slots: list(day.slots, `days[${d}].slots`, 40).map((rawSlot, s) =>
         list(rawSlot, `days[${d}].slots[${s}]`, 10).map((rawChoice) => {
           const at = `days[${d}].slots[${s}]`;

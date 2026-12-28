@@ -215,7 +215,7 @@ describe('assistant fitness routes', () => {
     await call('POST', '/api/agent/fitness/exercises/import', WRITER, list);
     await call('POST', '/api/agent/fitness/exercises/import', WRITER, list);
     expect((await (await call('GET', '/api/agent/fitness/exercises', READER)).json()).exercises)
-      .toEqual([{ ...list.exercises[0], source: 'otherapp' }]);
+      .toEqual([{ ...list.exercises[0], load: 'added', source: 'otherapp' }]);
   });
 
   it('keeps imported history out of the event feed and out of the plan', async () => {

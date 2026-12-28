@@ -7,6 +7,7 @@
  * count are the rows in `fitness_plan_sessions`; `plan` only adds what to do on each.
  */
 import type Database from 'better-sqlite3';
+import { parseDays, type ProgramDay } from './program.js';
 
 const DAY_MS = 86_400_000;
 /** Below this much sleep, today's session gets easier. */
@@ -21,10 +22,26 @@ const BASELINE_DAYS = 14;
 const BASELINE_MIN_DAYS = 5;
 export const PAIN_NOTE = 'If your knee or anything else hurts, stop and see a professional.';
 
+/**
+ * What the weight of an exercise means. `added` is weight to lift, so more is harder. `assistance` is how much
+ * a machine takes off, so less is harder; at 0 there is no help, and below 0 it is weight added to the body.
+ */
+export type Load = 'added' | 'assistance';
+/** The most weight added to an exercise that began with help. */
+export const MAX_ADDED_PAST_HELP = 200;
+
+export function assistedExercises(db: Database.Database, memberId: string): Set<string> {
+  const rows = db.prepare("SELECT exercise FROM fitness_exercises WHERE member_id = ? AND load = 'assistance'")
+    .all(memberId) as Array<{ exercise: string }>;
+  return new Set(rows.map((r) => r.exercise));
+}
+
 export interface PlanExercise {
   exercise: string;
   sets: number;
   reps: number;
+  /** A hold: seconds for each set. `reps` is then 1. */
+  durationS?: number;
   /** Reps to leave in reserve. */
   rir: number;
   /** Null until the person has found their weight. */
@@ -45,6 +62,7 @@ export interface PlanExercise {
 
 export interface SetGoal {
   reps: number;
+  durationS?: number;
   weightKg: number | null;
 }
 
@@ -66,6 +84,10 @@ export interface Plan {
   /** The program the week was planned from. */
   programId?: string;
   sessions: PlanSession[];
+  /** Something short for any day. Optional: never planned, never missed, and doing it does not make a training day. */
+  daily?: { label: string; reason: string; exercises: PlanExercise[] };
+  /** Days that are not in the program but belong to its weeks, so the coach can plan them again. */
+  extra?: ProgramDay[];
   acceptedAt?: number;
 }
 
@@ -79,12 +101,13 @@ const whole = (value: unknown, min: number, max: number): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
 
 const isWeight = (value: unknown): value is number | null =>
-  value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1000);
+  value === null || (typeof value === 'number' && Number.isFinite(value) && value >= -MAX_ADDED_PAST_HELP && value <= 1000);
+const isHold = (value: unknown): value is number => whole(value, 1, 3600);
 
 const goals = (value: unknown): SetGoal[] | undefined =>
   Array.isArray(value) && value.length >= 1 && value.length <= 10
     && value.every((g) => g && whole(g.reps, 1, 100) && isWeight(g.weightKg))
-    ? value.map((g) => ({ reps: g.reps, weightKg: g.weightKg })) : undefined;
+    ? value.map((g) => ({ reps: g.reps, weightKg: g.weightKg, ...(isHold(g.durationS) ? { durationS: g.durationS } : {}) })) : undefined;
 
 /** One exercise of a stored plan, or null when its numbers make no sense. Optional parts are dropped alone. */
 function parseExercise(raw: unknown, nested = false): PlanExercise | null {
@@ -93,6 +116,7 @@ function parseExercise(raw: unknown, nested = false): PlanExercise | null {
     || !isWeight(e.weightKg)) return null;
   const out: PlanExercise = { exercise: e.exercise, sets: e.sets, reps: e.reps, rir: e.rir, weightKg: e.weightKg };
   if (typeof e.reason === 'string' && e.reason) out.reason = e.reason.slice(0, 300);
+  if (isHold(e.durationS)) out.durationS = e.durationS;
   if (whole(e.restS, 1, 3600)) out.restS = e.restS;
   const setTargets = goals(e.setTargets);
   if (setTargets?.length === e.sets) out.setTargets = setTargets;
@@ -128,9 +152,18 @@ export function parsePlan(json: string | undefined): Plan | null {
       ...(Array.isArray(s.chosen) && s.chosen.length ? { chosen: s.chosen.filter((c) => typeof c === 'string').slice(0, 40) } : {}),
       ...(s.eased === true ? { eased: true } : {}), exercises }];
   });
+  const daily = plan.daily && Array.isArray(plan.daily.exercises)
+    ? { label: String(plan.daily.label ?? ''), reason: String(plan.daily.reason ?? ''), exercises: plan.daily.exercises.flatMap((e) => parseExercise(e) ?? []) }
+    : undefined;
+  let extra: ProgramDay[] | undefined;
+  try {
+    if (Array.isArray(plan.extra) && plan.extra.length) extra = parseDays(plan.extra);
+  } catch {
+    // Not days: the week itself still stands.
+  }
   return {
     id: plan.id, ...(typeof plan.programId === 'string' ? { programId: plan.programId } : {}),
-    sessions, acceptedAt: plan.acceptedAt,
+    sessions, ...(daily?.exercises.length ? { daily } : {}), ...(extra ? { extra } : {}), acceptedAt: plan.acceptedAt,
   };
 }
 
@@ -285,7 +318,7 @@ function easierBecause(
   const today = localDay(now, tzOffsetMinutes);
   const last = db.prepare(`
     SELECT MAX(d) AS d FROM (
-      SELECT MAX(performed_on) AS d FROM fitness_sets WHERE member_id = @memberId AND performed_on < @today
+      SELECT MAX(performed_on) AS d FROM fitness_sets WHERE member_id = @memberId AND performed_on < @today AND kind != 'mobility'
       UNION ALL SELECT MAX(date((started_at + @offset) / 1000, 'unixepoch')) FROM fitness_workouts
         WHERE member_id = @memberId AND activity LIKE '%strength%' AND date((started_at + @offset) / 1000, 'unixepoch') < @today
     )
@@ -295,9 +328,19 @@ function easierBecause(
   return reasons;
 }
 
-/** One set fewer, more in reserve, and no increase in weight. Never more weight or sets. */
-function eased(e: PlanExercise, because: string): PlanExercise {
-  const base = e.held ? { ...e, ...e.held, setTargets: e.held.setTargets } : e;
+/** About a tenth more help, to the next 2.5 kg. Weight already added to the body stays. */
+const moreHelp = (kg: number | null): number | null =>
+  kg === null || kg < 0 ? kg : kg === 0 ? 5 : Math.ceil((kg * 1.1) / 2.5 - 1e-9) * 2.5;
+
+/** One set fewer, more in reserve, and no increase in weight; with a machine's help, more of it. Never harder. */
+function eased(e: PlanExercise, because: string, assisted: Set<string>): PlanExercise {
+  const planned = e.held ? { ...e, ...e.held, setTargets: e.held.setTargets } : e;
+  const helped = assisted.has(e.exercise.toLowerCase());
+  const base = helped
+    ? { ...planned, weightKg: moreHelp(planned.weightKg), setTargets: planned.setTargets?.map((s) => ({ ...s, weightKg: moreHelp(s.weightKg) })) }
+    : planned;
+  const more = helped && [base, ...(base.setTargets ?? [])].some((s, i) => s.weightKg !== [planned, ...(planned.setTargets ?? [])][i]!.weightKg);
+  const change = more ? 'more help' : e.held ? 'the increase waits' : e.durationS ? 'same hold' : 'same weight';
   const sets = Math.max(1, e.sets - 1);
   return {
     ...base,
@@ -305,14 +348,18 @@ function eased(e: PlanExercise, because: string): PlanExercise {
     sets,
     rir: Math.min(10, e.rir + 1),
     setTargets: base.setTargets?.slice(0, sets),
-    ...(e.reason ? { reason: `Easier for ${because}: ${e.held ? 'the increase waits' : 'same weight'}${sets < e.sets ? ', one set fewer' : ''}.` } : {}),
-    alternatives: e.alternatives?.map((a) => eased(a, because)),
+    ...(e.reason ? { reason: `Easier for ${because}: ${change}${sets < e.sets ? ', one set fewer' : ''}.` } : {}),
+    alternatives: e.alternatives?.map((a) => eased(a, because, assisted)),
   };
 }
 
 /** What the phone needs: `held` is only for working out an easier day, and every exercise lists its sets done. */
-function shown({ held: _held, alternatives, ...e }: PlanExercise) {
-  return alternatives ? { ...e, alternatives: alternatives.map(({ held: _other, ...a }) => ({ ...a, logged: [] })) } : e;
+function shown({ held: _held, alternatives, ...e }: PlanExercise, assisted: Set<string>) {
+  const load = (name: string): { load?: Load } => (assisted.has(name.toLowerCase()) ? { load: 'assistance' } : {});
+  return {
+    ...e, ...load(e.exercise),
+    ...(alternatives ? { alternatives: alternatives.map(({ held: _other, ...a }) => ({ ...a, ...load(a.exercise), logged: [] })) } : {}),
+  };
 }
 
 /** Doing an alternative puts it in the exercise's place for the day. */
@@ -338,9 +385,9 @@ export function coachView(
   const measured = easierBecause(db, memberId, sleepMinutes, now, tzOffsetMinutes);
 
   const sets = db.prepare(`
-    SELECT exercise, weight_kg, reps, source, source_ref FROM fitness_sets
+    SELECT exercise, weight_kg, reps, duration_s, source, source_ref FROM fitness_sets
     WHERE member_id = ? AND performed_on = ? AND kind = 'working' ORDER BY COALESCE(performed_at, created_at), created_at, rowid
-  `).all(memberId, today) as Array<{ exercise: string; weight_kg: number; reps: number; source: string; source_ref: string | null }>;
+  `).all(memberId, today) as Array<{ exercise: string; weight_kg: number; reps: number; duration_s: number | null; source: string; source_ref: string | null }>;
   const midnight = Math.floor((now + tzOffsetMinutes * 60_000) / DAY_MS) * DAY_MS - tzOffsetMinutes * 60_000;
   const workouts = (db.prepare(`
     SELECT activity, started_at, ended_at FROM fitness_workouts WHERE member_id = ? ORDER BY started_at DESC LIMIT 3
@@ -357,18 +404,22 @@ export function coachView(
       : undefined;
   const reasons = detail && 'eased' in detail && detail.eased ? [...measured, 'your request'] : measured;
   const done = new Set(sets.map((s) => s.exercise));
+  const assisted = assistedExercises(db, memberId);
   const because = reasons.join(' and ');
   const session = detail && {
     date: detail.date,
     label: detail.label,
     reason: detail.reason,
-    exercises: detail.exercises.map((e) => chosen(reasons.length ? eased(e, because) : e, done)).map((e) => ({
-      ...shown(e),
+    exercises: detail.exercises.map((e) => chosen(reasons.length ? eased(e, because, assisted) : e, done)).map((e) => ({
+      ...shown(e, assisted),
       logged: sets.filter((s) => s.exercise === e.exercise.toLowerCase()).map((s) => ({
-        weightKg: s.weight_kg, reps: s.reps, key: s.source === 'companion' ? s.source_ref : null,
+        weightKg: s.weight_kg, reps: s.reps, ...(s.duration_s === null ? {} : { durationS: s.duration_s }), key: s.source === 'companion' ? s.source_ref : null,
       })),
     })),
   };
+
+  const daily = (status === 'draft' ? draft : plan)?.daily;
+  const stretched = db.prepare("SELECT 1 FROM fitness_sets WHERE member_id = ? AND performed_on = ? AND kind = 'mobility'").get(memberId, today);
 
   const heard = db.prepare(`
     SELECT MAX(at) AS at FROM (
@@ -382,6 +433,8 @@ export function coachView(
     status,
     draftId: status === 'draft' ? draft!.id : null,
     session: session ?? null,
+    /** Optional, on any day: it changes neither `session` nor `trained`. */
+    daily: daily ? { ...daily, exercises: daily.exercises.map((e) => ({ ...shown(e, assisted), logged: [] })), done: Boolean(stretched) } : null,
     upcoming: (status === 'draft'
       ? proposed.map((s) => ({ date: s.date, label: s.label }))
       : planned.map((p) => ({ date: p.planned_on, label: p.label ?? 'Training' }))

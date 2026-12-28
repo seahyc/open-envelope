@@ -11,7 +11,7 @@ import { haversineMeters } from '../context/place-visits.js';
 import { HOME_RADIUS_M, TRAVEL_RADIUS_M, isFresh, presenceFrom } from '../personal/presence.js';
 import { ObservationService } from '../personal/observations.js';
 import { SharingService } from '../personal/sharing.js';
-import { acceptPlan, changeSession, parseSessionChange } from '../personal/coach.js';
+import { acceptPlan, assistedExercises, changeSession, parseSessionChange } from '../personal/coach.js';
 import { today } from '../personal/today.js';
 import { DEFAULT_TZ_OFFSET_MIN } from '../phone/phone-service.js';
 
@@ -626,9 +626,10 @@ export class AgentReadService {
     // Logged training: sets (kind order 2) and workouts (3), when they were written.
     const afterKind = (k: number) => `(created_at > ? OR (created_at = ? AND (? < ${k} OR (? = ${k} AND id > ?))))`;
     const sets = this.db.prepare(`
-      SELECT id, created_at, performed_on, performed_at, exercise, gym, weight_kg, reps, rir, source FROM fitness_sets
+      SELECT id, created_at, performed_on, performed_at, exercise, gym, weight_kg, reps, rir, source, kind, duration_s FROM fitness_sets
       WHERE member_id = ? AND history = 0 AND ${afterKind(2)} ORDER BY created_at, id LIMIT ?
     `).all(agent.memberId, after.at, after.at, after.kind, after.kind, after.id, limit) as Array<Record<string, unknown>>;
+    const assisted = assistedExercises(this.db, agent.memberId);
     for (const s of sets) {
       events.push({
         cursor: encodeCursor(s.created_at as number, 2, s.id as string),
@@ -639,6 +640,9 @@ export class AgentReadService {
         data: {
           performedOn: s.performed_on, exercise: s.exercise, gym: s.gym, weightKg: s.weight_kg,
           reps: s.reps, rir: s.rir, source: s.source,
+          // Said only when it is not the usual: help from a machine, an optional stretch, or a hold.
+          ...(assisted.has(s.exercise as string) ? { load: 'assistance' } : {}),
+          ...(s.kind === 'working' ? {} : { kind: s.kind }), ...(s.duration_s === null ? {} : { durationS: s.duration_s }),
         },
       });
     }

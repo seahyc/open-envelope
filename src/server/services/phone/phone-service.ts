@@ -464,7 +464,7 @@ export class PhoneService {
     const at = claimed <= now + 60_000 && claimed >= now - SET_LATE_MS ? claimed : now;
     const result = new FitnessService(this.db, this.now).logSets(phoneWriter(device), {
       sets: [{
-        exercise: input.exercise, weightKg: input.weightKg, reps: input.reps, gym: 'home',
+        exercise: input.exercise, weightKg: input.weightKg, reps: input.reps, durationS: input.durationS, gym: 'home',
         performedOn: localDay(at, this.tzOffsetMinutes), performedAt: at, sourceRef: key,
       }],
     });

@@ -232,6 +232,77 @@ describe('the training coach on the phone', () => {
     expect((await call('POST', '/api/agent/fitness/session', bearer('spouse'), { date: '2026-12-12', ease: true })).status).toBe(403);
   });
 
+  describe('an exercise where the number is a machine\'s help', () => {
+    const assisted = { exercise: 'Assisted Pull-Up', sets: 3, reps: 8, rir: 2, weightKg: 20, reason: 'Less help.', held: { reps: 10, weightKg: 25 } };
+    const library = async () => {
+      await call('POST', '/api/agent/fitness/exercises/import', bearer('mamba'), { exercises: [{ name: 'Assisted Pull-Up' }, { name: 'Bench Press' }] });
+      return call('PUT', '/api/agent/fitness/exercises/load', bearer('mamba'), { exercise: 'Assisted Pull-Up', load: 'assistance' });
+    };
+    const week = (...exercises: unknown[]) => ({ id: 'week-1', sessions: [{ date: '2026-12-12', label: 'Pull', reason: '', exercises }] });
+    const ease = () => call('POST', '/api/ingest/phone/coach/session', basic('a-phone'), { date: '2026-12-12', ease: true });
+    const log = (exercise: string, weightKg: number) =>
+      call('POST', '/api/ingest/phone/coach/sets', basic('a-phone'), { key: `set-key-${exercise}-${weightKg}`.replace(/[^a-z0-9-]/gi, '-'), exercise, weightKg, reps: 5 });
+
+    it('is marked in the library, survives another import, and reaches the phone', async () => {
+      expect((await library()).status).toBe(200);
+      await call('POST', '/api/agent/fitness/exercises/import', bearer('mamba'), { exercises: [{ name: 'Assisted Pull-Up' }] });
+      const { exercises } = await (await call('GET', '/api/agent/fitness/exercises', bearer('mamba'))).json() as any;
+      expect(exercises.map((e: any) => [e.name, e.load])).toEqual([['Assisted Pull-Up', 'assistance'], ['Bench Press', 'added']]);
+      await propose(week({ ...exercise, alternatives: [assisted] }));
+      const [first] = (await coach()).session.exercises;
+      expect(first).not.toHaveProperty('load');
+      expect(first.alternatives[0]).toMatchObject({ load: 'assistance', weightKg: 20 });
+      expect((await call('PUT', '/api/agent/fitness/exercises/load', bearer('mamba'), { exercise: 'unknown', load: 'assistance' })).status).toBe(400);
+      expect((await call('PUT', '/api/agent/fitness/exercises/load', bearer('mamba'), { exercise: 'bench press', load: 'heavy' })).status).toBe(400);
+    });
+
+    it('gets more help on an easier day, never less', async () => {
+      await library();
+      await propose(week(assisted, { ...assisted, held: undefined, weightKg: 0 }, { ...assisted, held: undefined, weightKg: -5 }));
+      await ease();
+      const [helped, none, added] = (await coach()).session.exercises;
+      expect(helped).toMatchObject({ weightKg: 27.5, sets: 2, reps: 10, reason: 'Easier for your request: more help, one set fewer.' });
+      expect(none.weightKg).toBe(5);
+      expect(added).toMatchObject({ weightKg: -5, reason: 'Easier for your request: same weight, one set fewer.' });
+    });
+
+    it('goes on past no help to added weight, which other exercises never do', async () => {
+      await library();
+      await propose(week(assisted));
+      expect((await log('assisted pull-up', -2.5)).status).toBe(200);
+      expect((await coach()).session.exercises[0].logged).toMatchObject([{ weightKg: -2.5, reps: 5 }]);
+      expect((await log('bench press', -2.5)).status).toBe(400);
+    });
+  });
+
+  it('plans holds in seconds and logs them', async () => {
+    const hold = { exercise: 'Plank', sets: 3, reps: 1, durationS: 30, rir: 2, weightKg: null, reason: 'Hold.' };
+    await propose({ id: 'week-1', sessions: [{ date: '2026-12-12', label: 'Skills', reason: '', exercises: [hold] }] });
+    const sent = { key: 'hold-key-1', exercise: 'plank', weightKg: 0, reps: 0, durationS: 25 };
+    expect((await call('POST', '/api/ingest/phone/coach/sets', basic('a-phone'), sent)).status).toBe(200);
+    const today = await coach();
+    expect(today.session.exercises[0]).toMatchObject({ durationS: 30, logged: [{ durationS: 25, key: 'hold-key-1' }] });
+    expect(today.trained).toBe(true);
+  });
+
+  it('offers an optional daily stretch that never plans, breaks or makes a training day', async () => {
+    const stretch = { exercise: 'Calf Stretch', sets: 2, reps: 1, durationS: 45, rir: 0, weightKg: null };
+    const extra = [{ key: 'daily', name: 'Daily stretch', weekdays: [1, 2, 3, 4, 5, 6, 7], optional: true,
+      slots: [[{ exercise: 'Calf Stretch', sets: [{ kind: 'working', durationS: 45 }] }]] }];
+    await propose({ ...draft, sessions: [draft.sessions[1]], daily: { label: 'Daily stretch', reason: 'Optional.', exercises: [stretch] }, extra });
+    await call('POST', '/api/ingest/phone/coach/accept', basic('a-phone'), { id: 'week-1' });
+    expect(planned()).toEqual(['2026-12-13']);
+    expect(await coach()).toMatchObject({ session: null, trained: false, daily: { label: 'Daily stretch', done: false, exercises: [{ exercise: 'Calf Stretch', durationS: 45 }] } });
+    await call('POST', '/api/agent/fitness/sets', bearer('mamba'), { sets: [{ exercise: 'Calf Stretch', weightKg: 0, reps: 0, durationS: 45, kind: 'mobility', performedOn: '2026-12-12' }] });
+    expect(await coach()).toMatchObject({ session: null, trained: false, daily: { done: true } });
+    // Changing the week keeps both, so the coach can plan the next one the same way.
+    await call('POST', '/api/ingest/phone/coach/session', basic('a-phone'), { date: '2026-12-13', moveTo: '2026-12-14' });
+    const summary = await (await call('GET', '/api/agent/fitness/summary', bearer('mamba'))).json() as any;
+    expect(summary.trainedDays).toEqual([]);
+    expect(summary.latestSets).toEqual([]);
+    expect(summary.profile.plan).toMatchObject({ daily: { label: 'Daily stretch' }, extra: [{ key: 'daily', optional: true }] });
+  });
+
   it('moves a session to a free day, with the day it is expected on', async () => {
     await twoDays();
     await call('POST', '/api/ingest/phone/coach/accept', basic('a-phone'), { id: 'w' });

@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type Database from 'better-sqlite3';
+import { assistedExercises, MAX_ADDED_PAST_HELP } from '../personal/coach.js';
 import { parseDays, ProgramError, type ProgramDay } from '../personal/program.js';
 import type { ReadAgent, ReadResult } from './agent-read-service.js';
 
@@ -79,10 +80,11 @@ function instant(value: unknown, field: string, required = true): number | null 
   return Math.trunc(ms);
 }
 
-function setKind(value: unknown, field: string): 'working' | 'warmup' {
+/** `mobility` is optional stretching: kept, but it never makes a training day. */
+function setKind(value: unknown, field: string): 'working' | 'warmup' | 'mobility' {
   if (value === undefined || value === null || value === 'working') return 'working';
-  if (value === 'warmup') return 'warmup';
-  throw new FitnessInputError(`${field} must be working or warmup`);
+  if (value === 'warmup' || value === 'mobility') return value;
+  throw new FitnessInputError(`${field} must be working, warmup or mobility`);
 }
 
 const words = (value: unknown, field: string): string =>
@@ -160,6 +162,7 @@ export class FitnessService {
       `);
       const history = (body as Row).history === true ? 1 : 0;
       const existing = this.db.prepare('SELECT id FROM fitness_sets WHERE member_id = ? AND source = ? AND source_ref = ?');
+      const assisted = assistedExercises(this.db, agent.memberId);
       const ids: string[] = [];
       let inserted = 0;
       let duplicates = 0;
@@ -168,11 +171,12 @@ export class FitnessService {
         const performedOn = day(item.performedOn, `sets[${i}].performedOn`, performedAt === null) ?? isoDay(performedAt!);
         const ref = text(item.sourceRef, `sets[${i}].sourceRef`, MAX_TEXT, false);
         const id = `fs-${crypto.randomBytes(8).toString('hex')}`;
+        const exercise = text(item.exercise, `sets[${i}].exercise`)!.toLowerCase();
         const result = insert.run(
           id, agent.householdId, agent.memberId, performedOn, performedAt,
-          text(item.exercise, `sets[${i}].exercise`)!.toLowerCase(),
+          exercise,
           text(item.gym, `sets[${i}].gym`, MAX_TEXT, false),
-          num(item.weightKg, `sets[${i}].weightKg`, 0, 1000),
+          num(item.weightKg, `sets[${i}].weightKg`, assisted.has(exercise) ? -MAX_ADDED_PAST_HELP : 0, 1000),
           Math.trunc(num(item.reps, `sets[${i}].reps`, 0, 1000)!),
           num(item.rir, `sets[${i}].rir`, 0, 10, false),
           text(item.workoutId, `sets[${i}].workoutId`, 64, false),
@@ -448,6 +452,18 @@ export class FitnessService {
     });
   }
 
+  /** What the weight of an exercise means (see `Load`). An import never changes it. */
+  setLoad(agent: ReadAgent, body: unknown): ReadResult {
+    return this.write(agent, () => {
+      const b = (body && typeof body === 'object' ? body : {}) as Row;
+      const exercise = text(b.exercise, 'exercise')!.toLowerCase();
+      if (b.load !== 'added' && b.load !== 'assistance') throw new FitnessInputError('load must be added or assistance');
+      const set = this.db.prepare('UPDATE fitness_exercises SET load = ? WHERE member_id = ? AND exercise = ?').run(b.load, agent.memberId, exercise);
+      if (!set.changes) throw new FitnessInputError(`${exercise} is not in the exercise library`);
+      return { exercise, load: b.load };
+    });
+  }
+
   // --- reads ----------------------------------------------------------------------------------
 
   private profileOf(memberId: string): Record<string, unknown> {
@@ -480,13 +496,13 @@ export class FitnessService {
     const latest = this.db.prepare(`
       SELECT s.* FROM fitness_sets s
       WHERE s.member_id = ? AND s.id = (
-        SELECT s2.id FROM fitness_sets s2 WHERE s2.member_id = s.member_id AND s2.exercise = s.exercise
+        SELECT s2.id FROM fitness_sets s2 WHERE s2.member_id = s.member_id AND s2.exercise = s.exercise AND s2.kind != 'mobility'
         ORDER BY s2.performed_on DESC, COALESCE(s2.performed_at, 0) DESC, s2.created_at DESC, s2.id DESC LIMIT 1)
       ORDER BY s.exercise
     `).all(agent.memberId) as Row[];
     const trained = this.db.prepare(`
       SELECT DISTINCT d FROM (
-        SELECT performed_on AS d FROM fitness_sets WHERE member_id = ? AND performed_on >= ?
+        SELECT performed_on AS d FROM fitness_sets WHERE member_id = ? AND performed_on >= ? AND kind != 'mobility'
         UNION SELECT date(started_at / 1000, 'unixepoch', '+8 hours') FROM fitness_workouts WHERE member_id = ? AND started_at >= ?
       ) ORDER BY d
     `).all(agent.memberId, since, agent.memberId, Date.parse(`${since}T00:00:00Z`) - 8 * 3_600_000) as Array<{ d: string }>;
@@ -543,7 +559,7 @@ export class FitnessService {
       body: {
         exercises: rows.map((r) => ({
           name: r.name, equipment: parseJson(r.equipment_json), primary: parseJson(r.primary_json),
-          secondary: parseJson(r.secondary_json), notes: r.notes, source: r.source,
+          secondary: parseJson(r.secondary_json), load: r.load, notes: r.notes, source: r.source,
         })),
       },
     };
