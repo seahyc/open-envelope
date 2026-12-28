@@ -151,6 +151,31 @@ describe('sharing a person\'s data', () => {
     expect(await state()).toBe('unknown');
   });
 
+  it('keeps a stay while the app is still heard from, for three days at most', async () => {
+    const arrived = now;
+    await point('a-phone', arrived);
+    const state = async () => (await json('/api/agent/presence', bearer('house'))).state;
+    const heard = (at: number) => db.prepare(`
+      INSERT INTO phone_devices (device_id, household_id, member_id, registered_at, last_seen_at)
+      SELECT 'app', household_id, member_id, ?, ? FROM location_points LIMIT 1
+      ON CONFLICT(device_id) DO UPDATE SET last_seen_at = excluded.last_seen_at
+    `).run(at, at);
+    now = arrived + 30 * 60 * MIN;
+    expect(await state()).toBe('unknown');
+    heard(now - 11 * 60 * MIN);
+    expect(await state()).toBe('home');
+    heard(now - 13 * 60 * MIN);
+    expect(await state()).toBe('unknown');
+    now = arrived + 73 * 60 * MIN;
+    heard(now);
+    expect(await state()).toBe('unknown');
+    // Left: hearing from the app says nothing about where it went.
+    await call('POST', '/api/ingest/location', basic('a-phone'), { _type: 'location', lat: 1.3, lon: 103.8, tst: Math.floor(now / 1000), acc: 20, vis: 'dep' });
+    now += 3 * 60 * MIN;
+    heard(now);
+    expect(await state()).toBe('unknown');
+  });
+
   it('shows each person their own day, and each other only as far as shared', async () => {
     await point('a-phone');
     await point('s-phone');
