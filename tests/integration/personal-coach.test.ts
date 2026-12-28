@@ -198,6 +198,60 @@ describe('the training coach on the phone', () => {
     expect(shown).toMatchObject({ exercise: 'Machine Press', logged: [{ weightKg: 20 }], alternatives: [{ exercise: 'bench press' }] });
   });
 
+  const twoDays = () => propose({
+    id: 'w', programId: 'fp', sessions: [
+      { date: '2026-12-12', label: 'Upper', reason: '', dayKey: 'u', exercises: [
+        { ...exercise, last: { date: '2026-12-05', sets: [{ reps: 9, weightKg: 40 }] }, alternatives: [{ ...exercise, exercise: 'Machine Press' }] }] },
+      { date: '2026-12-14', label: 'Lower', reason: '', dayKey: 'l', exercises: [{ ...exercise, exercise: 'squat' }] },
+    ],
+  });
+  const change = (body: unknown, device = 'a-phone') => call('POST', '/api/ingest/phone/coach/session', basic(device), body);
+  const planOf = async () => ((await (await call('GET', '/api/agent/fitness/summary', bearer('mamba'))).json()) as any).profile;
+
+  it('swaps today\'s exercise from the watch, twice without harm, and remembers the pick', async () => {
+    await twoDays();
+    expect((await coach()).session.exercises[0].last).toEqual({ date: '2026-12-05', sets: [{ reps: 9, weightKg: 40 }] });
+    const swap = { date: '2026-12-12', swap: { exercise: 'Bench Press', with: 'machine press' } };
+    expect((await change(swap)).status).toBe(200);
+    expect((await change(swap)).status).toBe(200);
+    expect((await coach()).session.exercises[0]).toMatchObject({ exercise: 'Machine Press', alternatives: [{ exercise: 'bench press', logged: [] }] });
+    expect((await planOf()).plan_draft.sessions[0].chosen).toEqual(['machine press']);
+    expect((await change({ ...swap, swap: { exercise: 'bench press', with: 'squat' } })).status).toBe(409);
+    expect((await change({ ...swap, date: '2026-12-13' })).status).toBe(409);
+    expect((await change({ date: '2026-12-12' })).status).toBe(400);
+    expect((await change(swap, 's-phone')).status).toBe(409);
+  });
+
+  it('makes today easier on request, and undoes it', async () => {
+    await twoDays();
+    const ask = (ease: boolean) => call('POST', '/api/agent/fitness/session', bearer('mamba'), { date: '2026-12-12', ease });
+    expect((await ask(true)).status).toBe(200);
+    expect(await coach()).toMatchObject({ easier: ['your request'], session: { exercises: [{ sets: 2, weightKg: 40 }] } });
+    await ask(false);
+    expect((await coach()).easier).toEqual([]);
+    expect((await call('POST', '/api/agent/fitness/session', bearer('spouse'), { date: '2026-12-12', ease: true })).status).toBe(403);
+  });
+
+  it('moves a session to a free day, with the day it is expected on', async () => {
+    await twoDays();
+    await call('POST', '/api/ingest/phone/coach/accept', basic('a-phone'), { id: 'w' });
+    expect((await change({ date: '2026-12-12', moveTo: '2026-12-14' })).status).toBe(409);
+    expect((await change({ date: '2026-12-12', moveTo: '2026-12-11' })).status).toBe(409);
+    for (let i = 0; i < 2; i += 1) expect((await change({ date: '2026-12-14', moveTo: '2026-12-13' })).status).toBe(200);
+    expect(planned()).toEqual(['2026-12-12', '2026-12-13']);
+    expect((await planOf()).plan.sessions.map((s: any) => [s.date, s.label])).toEqual([['2026-12-12', 'Upper'], ['2026-12-13', 'Lower']]);
+  });
+
+  it('keeps the day a set was done when it arrives late', async () => {
+    const late = (key: string, at: number) => call('POST', '/api/ingest/phone/coach/sets', basic('a-phone'),
+      { key, exercise: 'squat', weightKg: 60, reps: 5, at });
+    await late('watch-0001', START - DAY);
+    await late('watch-0002', START - 400 * DAY);
+    await late('watch-0003', START + DAY);
+    expect(db.prepare('SELECT source_ref AS k, performed_on AS d FROM fitness_sets ORDER BY source_ref').all())
+      .toEqual([{ k: 'watch-0001', d: '2026-12-11' }, { k: 'watch-0002', d: '2026-12-12' }, { k: 'watch-0003', d: '2026-12-12' }]);
+  });
+
   it('keeps one person\'s training from the other and from a reader without health', async () => {
     await propose();
     expect(await coach('s-phone')).toMatchObject({ status: 'none', session: null, lastHeardAt: null });

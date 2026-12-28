@@ -11,7 +11,7 @@ import { haversineMeters } from '../context/place-visits.js';
 import { HOME_RADIUS_M, TRAVEL_RADIUS_M, isFresh, presenceFrom } from '../personal/presence.js';
 import { ObservationService } from '../personal/observations.js';
 import { SharingService } from '../personal/sharing.js';
-import { acceptPlan } from '../personal/coach.js';
+import { acceptPlan, changeSession, parseSessionChange } from '../personal/coach.js';
 import { today } from '../personal/today.js';
 import { DEFAULT_TZ_OFFSET_MIN } from '../phone/phone-service.js';
 
@@ -251,6 +251,15 @@ export class AgentReadService {
     return acceptPlan(this.db, agent, id, agent.name, this.now(), DEFAULT_TZ_OFFSET_MIN) === 'accepted'
       ? { status: 200, body: { accepted: true } }
       : { status: 409, body: { error: 'stale' } };
+  }
+
+  /** The same changes the person can make on their phone or watch, when they ask the assistant to. */
+  changeSession(agent: ReadAgent, body: unknown): ReadResult {
+    if (!agent.scopes.has('fitness-write')) return { status: 403, body: { error: 'scope' } };
+    const change = parseSessionChange(body);
+    if (!change) return { status: 400, body: { error: 'date and one of swap, ease or moveTo' } };
+    const result = changeSession(this.db, agent, change, agent.name, this.now(), DEFAULT_TZ_OFFSET_MIN);
+    return result === 'changed' ? { status: 200, body: { changed: true } } : { status: 409, body: { error: result } };
   }
 
   static homeFromEnv(env: NodeJS.ProcessEnv = process.env): { lat: number; lng: number } | null {

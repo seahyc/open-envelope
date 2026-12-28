@@ -178,6 +178,38 @@ describe('assistant fitness routes', () => {
     }
   });
 
+  it('changes the program only after a yes to that exact proposal', async () => {
+    await call('POST', '/api/agent/fitness/programs/import', WRITER, program());
+    const post = (path: string, body: unknown, token = WRITER) => call('POST', `/api/agent/fitness/programs/${path}`, token, body);
+    const read = async () => (await (await call('GET', '/api/agent/fitness/programs', READER)).json()).programs[0];
+    const { proposal } = await (await post('propose', { why: 'Heavier', days: [day('Monday', 50)] })).json();
+    expect((await read()).days).toEqual([day('Monday')]);
+    expect((await post('accept', { id: 'change-other' })).status).toBe(409);
+    expect((await post('accept', { id: proposal.id }, READER)).status).toBe(403);
+    expect((await call('PUT', '/api/agent/fitness/profile', WRITER, { fields: { program_draft: { id: 'x' } } })).status).toBe(400);
+    expect((await post('propose', { why: 'Broken', days: [{}] })).status).toBe(400);
+    expect((await post('accept', { id: proposal.id })).status).toBe(200);
+    expect(await read()).toMatchObject({ days: [day('Monday', 50)], updatedBy: 'mamba' });
+    expect((await post('accept', { id: proposal.id })).status).toBe(409);
+  });
+
+  it('refuses a proposal made before the program changed', async () => {
+    await call('POST', '/api/agent/fitness/programs/import', WRITER, program());
+    const { proposal } = await (await call('POST', '/api/agent/fitness/programs/propose', WRITER, { why: 'x', days: [day('Monday', 50)] })).json();
+    now += 1000;
+    await call('POST', '/api/agent/fitness/programs/import', WRITER, program({ days: [day('Monday', 45)] }));
+    expect((await call('POST', '/api/agent/fitness/programs/accept', WRITER, { id: proposal.id })).status).toBe(409);
+  });
+
+  it('takes back a logged set but never imported history', async () => {
+    const add = async (extra: object) => (await (await call('POST', '/api/agent/fitness/sets', WRITER,
+      { ...extra, sets: [{ exercise: 'squat', weightKg: 60, reps: 5, performedOn: '2026-12-10' }] })).json()).ids[0];
+    const [fresh, old] = [await add({}), await add({ history: true })];
+    expect((await call('DELETE', `/api/agent/fitness/sets/${fresh}`, READER)).status).toBe(403);
+    expect((await call('DELETE', `/api/agent/fitness/sets/${fresh}`, WRITER)).status).toBe(200);
+    expect((await call('DELETE', `/api/agent/fitness/sets/${old}`, WRITER)).status).toBe(404);
+  });
+
   it('stores what an exercise needs and trains', async () => {
     const list = { source: 'otherapp', exercises: [{ name: 'Bench Press', equipment: ['barbell'], primary: ['chest'], secondary: ['triceps'], notes: null }] };
     await call('POST', '/api/agent/fitness/exercises/import', WRITER, list);

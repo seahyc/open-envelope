@@ -80,6 +80,7 @@ export function registerAgentReadRoutes(
   // The same view the person's phone shows, so an assistant says exactly what the app says.
   app.get('/api/agent/fitness/coach', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : agentRead.coach(agent)));
   app.post('/api/agent/fitness/plan/accept', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : agentRead.acceptPlan(agent, body)));
+  app.post('/api/agent/fitness/session', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : agentRead.changeSession(agent, body)));
   app.get('/api/agent/fitness/summary', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : fitness.summary(agent, { days: c.req.query('days') })));
   app.get('/api/agent/fitness/sets', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : fitness.sets(agent, {
     days: c.req.query('days'), exercise: c.req.query('exercise'), limit: c.req.query('limit'),
@@ -91,6 +92,7 @@ export function registerAgentReadRoutes(
     days: c.req.query('days'), metric: c.req.query('metric'),
   })));
   app.post('/api/agent/fitness/sets', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.logSets(agent, body)));
+  app.delete('/api/agent/fitness/sets/:id', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : fitness.removeSet(agent, c.req.param('id'))));
   app.post('/api/agent/fitness/workouts', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.logWorkouts(agent, body)));
   app.post('/api/agent/fitness/body', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.logBody(agent, body)));
   app.put('/api/agent/fitness/profile', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.setProfile(agent, body)));
@@ -98,6 +100,8 @@ export function registerAgentReadRoutes(
   app.get('/api/agent/fitness/exercises', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : fitness.exercises(agent)));
   app.post('/api/agent/fitness/programs/import', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.importPrograms(agent, body)));
   app.post('/api/agent/fitness/exercises/import', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.importExercises(agent, body)));
+  app.post('/api/agent/fitness/programs/propose', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.proposeProgram(agent, body)));
+  app.post('/api/agent/fitness/programs/accept', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.acceptProgram(agent, body)));
   app.put('/api/agent/fitness/gyms', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.setGym(agent, body)));
   app.put('/api/agent/fitness/plan', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.setPlan(agent, body)));
 }

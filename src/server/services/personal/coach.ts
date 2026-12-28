@@ -37,6 +37,8 @@ export interface PlanExercise {
   held?: { reps: number; weightKg: number | null; setTargets?: SetGoal[] };
   /** Rest between sets, in seconds. */
   restS?: number;
+  /** What was done last time: the day and its working sets. */
+  last?: { date: string; sets: SetGoal[] };
   /** Other exercises that fill the same place today. */
   alternatives?: PlanExercise[];
 }
@@ -52,6 +54,10 @@ export interface PlanSession {
   reason: string;
   /** The program day it came from, so the coach can bring its numbers up to date. */
   dayKey?: string;
+  /** Exercises the person picked over their usual one, so refreshed numbers keep the pick. */
+  chosen?: string[];
+  /** The person asked for an easier day. */
+  eased?: boolean;
   exercises: PlanExercise[];
 }
 
@@ -94,6 +100,8 @@ function parseExercise(raw: unknown, nested = false): PlanExercise | null {
     const held = goals(e.held.setTargets);
     out.held = { reps: e.held.reps, weightKg: e.held.weightKg, ...(held?.length === e.sets ? { setTargets: held } : {}) };
   }
+  const last = e.last && isDate(e.last.date) ? goals(e.last.sets) : undefined;
+  if (last) out.last = { date: e.last!.date, sets: last };
   if (!nested && Array.isArray(e.alternatives)) {
     const others = e.alternatives.slice(0, 9).flatMap((a) => parseExercise(a, true) ?? []);
     if (others.length) out.alternatives = others;
@@ -116,7 +124,9 @@ export function parsePlan(json: string | undefined): Plan | null {
     if (!s || !isDate(s.date) || !Array.isArray(s.exercises)) return [];
     const exercises = s.exercises.flatMap((e) => parseExercise(e) ?? []);
     return [{ date: s.date, label: String(s.label ?? ''), reason: String(s.reason ?? ''),
-      ...(typeof s.dayKey === 'string' ? { dayKey: s.dayKey } : {}), exercises }];
+      ...(typeof s.dayKey === 'string' ? { dayKey: s.dayKey } : {}),
+      ...(Array.isArray(s.chosen) && s.chosen.length ? { chosen: s.chosen.filter((c) => typeof c === 'string').slice(0, 40) } : {}),
+      ...(s.eased === true ? { eased: true } : {}), exercises }];
   });
   return {
     id: plan.id, ...(typeof plan.programId === 'string' ? { programId: plan.programId } : {}),
@@ -160,6 +170,80 @@ export function acceptPlan(
     `).run(who.householdId, who.memberId, JSON.stringify({ ...draft, sessions, acceptedAt: now }), now, by);
     db.prepare("DELETE FROM fitness_profile WHERE member_id = ? AND key = 'plan_draft'").run(who.memberId);
     return 'accepted';
+  })();
+}
+
+/** The week on show: a proposal while it has something ahead, else the accepted plan. */
+function onShow(db: Database.Database, memberId: string, today: string): { key: 'plan' | 'plan_draft'; week: Plan } | null {
+  const draft = stored(db, memberId, 'plan_draft');
+  if (draft?.sessions.some((s) => s.date >= today)) return { key: 'plan_draft', week: draft };
+  const plan = stored(db, memberId, 'plan');
+  return plan && { key: 'plan', week: plan };
+}
+
+export type SessionChange =
+  | { date: string; swap: { exercise: string; with: string } }
+  | { date: string; ease: boolean }
+  | { date: string; moveTo: string };
+
+/** A change request as it arrives, or null when it is not exactly one of the three. */
+export function parseSessionChange(body: unknown): SessionChange | null {
+  const b = body as { date?: unknown; swap?: { exercise?: unknown; with?: unknown }; ease?: unknown; moveTo?: unknown } | null;
+  if (!b || !isDate(b.date)) return null;
+  if ([b.swap, b.ease, b.moveTo].filter((v) => v !== undefined).length !== 1) return null;
+  if (typeof b.ease === 'boolean') return { date: b.date, ease: b.ease };
+  if (isDate(b.moveTo)) return { date: b.date, moveTo: b.moveTo };
+  if (typeof b.swap?.exercise === 'string' && typeof b.swap.with === 'string') {
+    return { date: b.date, swap: { exercise: b.swap.exercise, with: b.swap.with } };
+  }
+  return null;
+}
+
+/**
+ * Change one planned session: do another of its listed exercises, make it easier, or do it on another day.
+ * The program itself stays as it is. Asking twice for the same thing is fine, so a retry is safe.
+ */
+export function changeSession(
+  db: Database.Database, who: CoachScope, change: SessionChange, by: string, now: number, tzOffsetMinutes: number,
+): 'changed' | 'no_session' | 'no_such_exercise' | 'day_taken' | 'past_day' {
+  return db.transaction(() => {
+    const today = localDay(now, tzOffsetMinutes);
+    const shown = onShow(db, who.memberId, today);
+    const session = shown?.week.sessions.find((s) => s.date === change.date);
+    if (!shown || !session) {
+      const moved = 'moveTo' in change && shown?.week.sessions.some((s) => s.date === change.moveTo);
+      return moved ? 'changed' : 'no_session';
+    }
+    if ('swap' in change) {
+      const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+      const { exercise, with: wanted } = change.swap;
+      const at = session.exercises.findIndex((e) => [e, ...(e.alternatives ?? [])].some((c) => same(c.exercise, exercise))
+        && [e, ...(e.alternatives ?? [])].some((c) => same(c.exercise, wanted)));
+      if (at < 0) return 'no_such_exercise';
+      const { alternatives = [], ...first } = session.exercises[at]!;
+      const other = alternatives.find((a) => same(a.exercise, wanted));
+      if (other) {
+        session.exercises[at] = { ...other, alternatives: [first, ...alternatives.filter((a) => a !== other)] };
+      }
+      const names = [first, ...alternatives].map((c) => c.exercise.toLowerCase());
+      session.chosen = [...(session.chosen ?? []).filter((c) => !names.includes(c)), wanted.toLowerCase()];
+    } else if ('ease' in change) {
+      session.eased = change.ease;
+    } else {
+      if (change.moveTo < today) return 'past_day';
+      if (change.moveTo !== change.date && shown.week.sessions.some((s) => s.date === change.moveTo)) return 'day_taken';
+      session.date = change.moveTo;
+      shown.week.sessions.sort((a, b) => a.date.localeCompare(b.date));
+      if (shown.key === 'plan') {
+        const planned = db.prepare('SELECT 1 FROM fitness_plan_sessions WHERE member_id = ? AND planned_on = ?');
+        if (change.moveTo !== change.date && planned.get(who.memberId, change.moveTo)) return 'day_taken';
+        db.prepare('UPDATE fitness_plan_sessions SET planned_on = ?, updated_at = ?, updated_by = ? WHERE member_id = ? AND planned_on = ?')
+          .run(change.moveTo, now, by, who.memberId, change.date);
+      }
+    }
+    db.prepare('UPDATE fitness_profile SET value_json = ?, updated_at = ?, updated_by = ? WHERE member_id = ? AND key = ?')
+      .run(JSON.stringify(shown.week), now, by, who.memberId, shown.key);
+    return 'changed';
   })();
 }
 
@@ -251,7 +335,7 @@ export function coachView(
   // A proposal is shown while it still has something ahead of it.
   const proposed = draft?.sessions.filter((s) => s.date >= today) ?? [];
   const status = proposed.length ? 'draft' : planned.length ? 'active' : 'none';
-  const reasons = easierBecause(db, memberId, sleepMinutes, now, tzOffsetMinutes);
+  const measured = easierBecause(db, memberId, sleepMinutes, now, tzOffsetMinutes);
 
   const sets = db.prepare(`
     SELECT exercise, weight_kg, reps, source, source_ref FROM fitness_sets
@@ -271,6 +355,7 @@ export function coachView(
     : planned[0]?.planned_on === today
       ? plan?.sessions.find((s) => s.date === today) ?? { date: today, label: planned[0].label ?? 'Training', reason: '', exercises: [] }
       : undefined;
+  const reasons = detail && 'eased' in detail && detail.eased ? [...measured, 'your request'] : measured;
   const done = new Set(sets.map((s) => s.exercise));
   const because = reasons.join(' and ');
   const session = detail && {
