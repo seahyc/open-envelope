@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type Database from 'better-sqlite3';
-import { assistedExercises, MAX_ADDED_PAST_HELP } from '../personal/coach.js';
+import { assistedExercises, MAX_ADDED_PAST_HELP, sessionOn } from '../personal/coach.js';
+import { musclesOf } from '../personal/muscles.js';
 import { parseDays, ProgramError, type ProgramDay } from '../personal/program.js';
 import type { ReadAgent, ReadResult } from './agent-read-service.js';
 
@@ -193,7 +194,8 @@ export class FitnessService {
           text(item.notes, `sets[${i}].notes`, MAX_NOTES, false),
           source, ref, this.now(), setKind(item.kind, `sets[${i}].kind`),
           num(item.durationS, `sets[${i}].durationS`, 0, 86_400, false),
-          text(item.session, `sets[${i}].session`, MAX_TEXT, false), history,
+          text(item.session, `sets[${i}].session`, MAX_TEXT, false)
+            ?? (history || item.kind === 'mobility' ? null : sessionOn(this.db, agent.memberId, performedOn, exercise)), history,
         );
         if (result.changes > 0) {
           inserted += 1;
@@ -474,6 +476,26 @@ export class FitnessService {
     });
   }
 
+  /** The muscles exercises train, kept apart from what an import says. All of them, or none when one is refused. */
+  setMuscles(agent: ReadAgent, body: unknown): ReadResult {
+    return this.write(agent, () => {
+      const save = this.db.prepare('UPDATE fitness_exercises SET muscles_json = ? WHERE member_id = ? AND exercise = ?');
+      const names = (value: unknown, field: string): string[] => {
+        if (!Array.isArray(value) || value.length > 10) throw new FitnessInputError(`${field} must be a list of at most 10`);
+        return value.map((v) => text(v, field, 60)!);
+      };
+      const list = items(body, 'exercises');
+      for (const [i, item] of list.entries()) {
+        const name = text(item.name, `exercises[${i}].name`)!;
+        const muscles = { primary: names(item.primary, `exercises[${i}].primary`), secondary: names(item.secondary, `exercises[${i}].secondary`) };
+        if (!save.run(JSON.stringify(muscles), agent.memberId, name.toLowerCase()).changes) {
+          throw new FitnessInputError(`${name} is not in the exercise library`);
+        }
+      }
+      return { saved: list.length };
+    });
+  }
+
   // --- reads ----------------------------------------------------------------------------------
 
   private profileOf(memberId: string): Record<string, unknown> {
@@ -568,8 +590,7 @@ export class FitnessService {
       status: 200,
       body: {
         exercises: rows.map((r) => ({
-          name: r.name, equipment: parseJson(r.equipment_json), primary: parseJson(r.primary_json),
-          secondary: parseJson(r.secondary_json), load: r.load, notes: r.notes, source: r.source,
+          name: r.name, equipment: parseJson(r.equipment_json), ...musclesOf(r as unknown as Parameters<typeof musclesOf>[0]), load: r.load, notes: r.notes, source: r.source,
         })),
       },
     };
