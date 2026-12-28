@@ -11,7 +11,7 @@ import { haversineMeters } from '../context/place-visits.js';
 import { HOUSEHOLD_READER, today, type Money } from '../personal/today.js';
 import { ObservationService, SAMPLES_MAX } from '../personal/observations.js';
 import { FitnessService } from '../agent/fitness-service.js';
-import { acceptPlan, localDay } from '../personal/coach.js';
+import { acceptPlan, changeSession, localDay, parseSessionChange } from '../personal/coach.js';
 import { screens } from '../personal/screens.js';
 import { SHARE_LEVELS, SharingService, type ShareKind, type ShareLevel } from '../personal/sharing.js';
 import type { ApnsEnv, ApnsTransport } from './apns.js';
@@ -45,6 +45,8 @@ export const HEALTH_MAX_BYTES = 256 * 1024;
 /** A location point older than this does not say where he is now. */
 export const CURRENT_LOCATION_MAX_AGE_MS = 30 * 60_000;
 const DEFAULT_EXPIRY_MIN = 240;
+/** A watch can hold sets this long before it finds a connection. */
+const SET_LATE_MS = 14 * 86_400_000;
 const SET_KEY = /^[A-Za-z0-9-]{8,64}$/;
 const AGENT_MIN_SECRET_CHARS = 24;
 const AGENT_NAME = /^[a-z][a-z0-9-]{0,23}$/;
@@ -449,16 +451,21 @@ export class PhoneService {
     };
   }
 
-  /** A set done, from the person's own phone. `key` makes a retried tap count once. */
+  /**
+   * A set done, from the person's own phone or watch. `key` makes a retried tap count once. `at` is when it was
+   * done, for one that waited for a connection; a clock that makes no sense falls back to now rather than losing the set.
+   */
   logSet(device: DeviceRow, body: unknown): PhoneResult {
     const input = asObject(body);
     const key = typeof input?.key === 'string' && SET_KEY.test(input.key) ? input.key : null;
     if (!input || !key) return bad('key, exercise, weightKg and reps');
     const now = this.now();
+    const claimed = typeof input.at === 'number' && Number.isFinite(input.at) ? Math.trunc(input.at) : now;
+    const at = claimed <= now + 60_000 && claimed >= now - SET_LATE_MS ? claimed : now;
     const result = new FitnessService(this.db, this.now).logSets(phoneWriter(device), {
       sets: [{
         exercise: input.exercise, weightKg: input.weightKg, reps: input.reps, gym: 'home',
-        performedOn: localDay(now, this.tzOffsetMinutes), performedAt: now, sourceRef: key,
+        performedOn: localDay(at, this.tzOffsetMinutes), performedAt: at, sourceRef: key,
       }],
     });
     return { status: result.status, body: result.body as Record<string, unknown> };
@@ -469,6 +476,15 @@ export class PhoneService {
     const gone = this.db.prepare("DELETE FROM fitness_sets WHERE member_id = ? AND source = 'companion' AND source_ref = ?")
       .run(device.member_id, key);
     return gone.changes ? { status: 200, body: { removed: true } } : { status: 404, body: { error: 'No such set' } };
+  }
+
+  /** Swap an exercise, make a planned session easier, or move it to another day. */
+  changeSession(device: DeviceRow, body: unknown): PhoneResult {
+    const change = parseSessionChange(body);
+    if (!change) return bad('date and one of swap, ease or moveTo');
+    const who = { memberId: device.member_id, householdId: device.household_id };
+    const result = changeSession(this.db, who, change, 'companion', this.now(), this.tzOffsetMinutes);
+    return result === 'changed' ? { status: 200, body: { changed: true } } : { status: 409, body: { error: result } };
   }
 
   /** The person says yes to the proposed week. */

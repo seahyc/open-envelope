@@ -18,6 +18,7 @@ import { HEALTH_MAX_BYTES, PHONE_MAX_BYTES, type PhoneResult, type PhoneService 
  *   GET  /api/ingest/phone/zones               places to geofence
  *   GET  /api/ingest/phone/today               the person's own day
  *   POST /api/ingest/phone/coach/sets          a set done (DELETE .../sets/:key takes it back)
+ *   POST /api/ingest/phone/coach/session       swap an exercise, ease or move a planned session
  *   POST /api/ingest/phone/coach/accept        yes to the proposed training week
  *   GET  /api/ingest/phone/screens             what the app shows, and the oldest version allowed
  *
@@ -123,6 +124,9 @@ export function registerPhoneRoutes(app: App, deps: { phone: PhoneService }): vo
 
   app.delete('/api/ingest/phone/coach/sets/:key', (c) =>
     withDevice(c, (device) => phone.removeSet(device, c.req.param('key'))));
+
+  app.post('/api/ingest/phone/coach/session', (c) =>
+    withDevice(c, (device, body) => phone.changeSession(device, body), true));
 
   app.post('/api/ingest/phone/coach/accept', (c) =>
     withDevice(c, (device, body) => phone.acceptPlan(device, body), true));

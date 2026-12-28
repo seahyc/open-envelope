@@ -25,6 +25,8 @@ const MAX_JSON = 8000;
 /** A week with every alternative and set target is larger than the other profile facts. */
 const MAX_PLAN_JSON = 100_000;
 const PLAN_KEYS = new Set(['plan', 'plan_draft']);
+/** Written only by proposeProgram, which checks it. */
+const PROGRAM_DRAFT = 'program_draft';
 
 type Row = Record<string, unknown>;
 
@@ -191,6 +193,54 @@ export class FitnessService {
     });
   }
 
+  /** Takes back a set logged by mistake. Imported history is never deleted here. */
+  removeSet(agent: ReadAgent, id: string): ReadResult {
+    const denied = this.guard(agent, true);
+    if (denied) return denied;
+    const gone = this.db.prepare('DELETE FROM fitness_sets WHERE id = ? AND member_id = ? AND history = 0').run(id, agent.memberId);
+    return gone.changes ? { status: 200, body: { removed: true } } : { status: 404, body: { error: 'no such set' } };
+  }
+
+  /** A changed version of the live program, waiting for the person's yes. The program stays as it is until then. */
+  proposeProgram(agent: ReadAgent, body: unknown): ReadResult {
+    return this.write(agent, () => {
+      const b = (body && typeof body === 'object' ? body : {}) as Row;
+      const program = this.liveProgram(agent.memberId);
+      if (!program) throw new FitnessInputError('no live program');
+      const draft = {
+        id: `change-${crypto.randomBytes(4).toString('hex')}`, programId: program.id, basedOn: program.updated_at,
+        why: text(b.why, 'why', 300), days: parseDays(b.days),
+      };
+      this.db.prepare(`
+        INSERT INTO fitness_profile (household_id, member_id, key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(member_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+      `).run(agent.householdId, agent.memberId, PROGRAM_DRAFT, JSON.stringify(draft), this.now(), agent.name);
+      return { proposal: draft };
+    });
+  }
+
+  /** The person said yes to exactly this proposal. Refused when the program changed after it was made. */
+  acceptProgram(agent: ReadAgent, body: unknown): ReadResult {
+    const denied = this.guard(agent, true);
+    if (denied) return denied;
+    const id = body && typeof body === 'object' ? (body as Row).id : undefined;
+    return this.db.transaction((): ReadResult => {
+      const draft = this.profileOf(agent.memberId)[PROGRAM_DRAFT] as { id: string; programId: string; basedOn: number; days: ProgramDay[] } | undefined;
+      const program = this.liveProgram(agent.memberId);
+      if (!draft || !program || draft.id !== id || draft.programId !== program.id || draft.basedOn !== program.updated_at) {
+        return { status: 409, body: { error: 'stale' } };
+      }
+      this.db.prepare('UPDATE fitness_programs SET days_json = ?, updated_at = ?, updated_by = ? WHERE id = ?')
+        .run(JSON.stringify(draft.days), Math.max(this.now(), (program.updated_at as number) + 1), agent.name, program.id);
+      this.db.prepare('DELETE FROM fitness_profile WHERE member_id = ? AND key = ?').run(agent.memberId, PROGRAM_DRAFT);
+      return { status: 200, body: { accepted: true } };
+    })();
+  }
+
+  private liveProgram(memberId: string): Row | undefined {
+    return this.db.prepare("SELECT id, updated_at FROM fitness_programs WHERE member_id = ? AND status = 'live'").get(memberId) as Row | undefined;
+  }
+
   logWorkouts(agent: ReadAgent, body: unknown): ReadResult {
     return this.write(agent, () => {
       const source = sourceOf(agent, body);
@@ -273,6 +323,7 @@ export class FitnessService {
       `);
       const remove = this.db.prepare('DELETE FROM fitness_profile WHERE member_id = ? AND key = ?');
       for (const [key, value] of entries) {
+        if (key === PROGRAM_DRAFT) throw new FitnessInputError('propose a program change at programs/propose');
         if (!KEY.test(key)) throw new FitnessInputError(`profile key ${JSON.stringify(key)} must be snake_case`);
         if (value === null) {
           remove.run(agent.memberId, key);
