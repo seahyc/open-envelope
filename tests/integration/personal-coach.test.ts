@@ -303,6 +303,105 @@ describe('the training coach on the phone', () => {
     expect(summary.profile.plan).toMatchObject({ daily: { label: 'Daily stretch' }, extra: [{ key: 'daily', optional: true }] });
   });
 
+  describe('a missed day', () => {
+    // Saturday to Tuesday, with a skills day on Monday that is not lifting.
+    const lift = (date: string, label: string) => ({ date, label, reason: 'Same weights.', dayKey: label, exercises: [{ ...exercise, exercise: `${label} lift` }] });
+    const extra = [{ key: 'skills', name: 'Skills', weekdays: [1], slots: [[{ exercise: 'Plank', sets: [{ kind: 'working', durationS: 30 }] }]] }];
+    const week = { id: 'week-1', extra, sessions: [lift('2026-12-12', 'A'), lift('2026-12-13', 'B'),
+      { ...lift('2026-12-14', 'Skills'), dayKey: 'skills' }, lift('2026-12-15', 'C'), lift('2026-12-16', 'D')] };
+    const accept = async () => {
+      await propose(week);
+      await call('POST', '/api/ingest/phone/coach/accept', basic('a-phone'), { id: 'week-1' });
+    };
+    const log = (exercise: string, key: string) =>
+      call('POST', '/api/ingest/phone/coach/sets', basic('a-phone'), { key: `set-key-${key}`, exercise, weightKg: 40, reps: 8 });
+    const shown = async () => {
+      const c = await coach();
+      return [c.session?.label ?? null, ...c.upcoming.map((u: any) => u.label)];
+    };
+
+    it('leaves a week that is on track alone', async () => {
+      await accept();
+      expect(await shown()).toEqual(['A', 'B', 'Skills', 'C', 'D']);
+      await log('A lift', 'one');
+      expect(await shown()).toEqual(['A', 'B', 'Skills', 'C', 'D']);
+      now += DAY;
+      expect(await shown()).toEqual(['B', 'Skills', 'C', 'D']);
+      await log('b lift', 'two');
+      now += DAY;
+      expect(await shown()).toEqual(['Skills', 'C', 'D']);
+    });
+
+    it('offers the missed session next and lets the skills day give way to it', async () => {
+      await accept();
+      now += DAY;
+      expect(await shown()).toEqual(['A', 'B', 'C', 'D']);
+      expect((await coach()).session.reason).toBe('Next in your program, as an earlier day was missed. Same weights.');
+      expect(planned()).toEqual(['2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16']);
+      await log('A lift', 'one');
+      expect((await coach()).session).toMatchObject({ label: 'A', exercises: [{ logged: [{ key: 'set-key-one' }] }] });
+      now += DAY;
+      expect(await shown()).toEqual(['B', 'C', 'D']);
+    });
+
+    it('never makes up a missed skills day, and lets what finds no day wait', async () => {
+      await accept();
+      await log('A lift', 'one');
+      now += DAY;
+      await log('B lift', 'two');
+      now += 2 * DAY;
+      expect(await shown()).toEqual(['C', 'D']);
+      now += DAY;
+      expect(await shown()).toEqual(['C']);
+    });
+
+    it('changes the session on show, not the one first planned for that day', async () => {
+      await accept();
+      now += DAY;
+      await call('POST', '/api/ingest/phone/coach/session', basic('a-phone'), { date: '2026-12-13', ease: true });
+      const c = await coach();
+      expect([c.session.label, c.easier]).toEqual(['A', ['your request']]);
+      expect(await shown()).toEqual(['A', 'B', 'C', 'D']);
+    });
+
+    it('accepts late without skipping a session', async () => {
+      await propose(week);
+      now += DAY;
+      await call('POST', '/api/ingest/phone/coach/accept', basic('a-phone'), { id: 'week-1' });
+      expect(await shown()).toEqual(['A', 'B', 'C', 'D']);
+      expect(planned()).toEqual(['2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16']);
+    });
+  });
+
+  it('counts hard sets for each muscle, from our own table where there is one', async () => {
+    const put = (exercises: unknown[]) => call('PUT', '/api/agent/fitness/exercises/muscles', bearer('mamba'), { exercises });
+    const library = { exercises: [{ name: 'Row', primary: ['lats'], secondary: ['biceps'] }, { name: 'Curl' }, { name: 'Crow Pose' }] };
+    await call('POST', '/api/agent/fitness/exercises/import', bearer('mamba'), library);
+    expect((await put([{ name: 'Curl', primary: ['biceps'], secondary: [] }, { name: 'Crow Pose', primary: [], secondary: [] }])).status).toBe(200);
+    expect((await put([{ name: 'Row', primary: ['chest'], secondary: [] }, { name: 'Unheard of', primary: [], secondary: [] }])).status).toBe(400);
+    await call('POST', '/api/agent/fitness/exercises/import', bearer('mamba'), library);
+    const { exercises } = await (await call('GET', '/api/agent/fitness/exercises', bearer('mamba'))).json() as any;
+    expect(exercises.map((e: any) => [e.name, e.primary])).toEqual([['Crow Pose', []], ['Curl', ['biceps']], ['Row', ['lats']]]);
+    // 12 December is a Saturday: its week began on the 7th.
+    const set = (exercise: string, performedOn: string, more = {}) => ({ exercise, performedOn, weightKg: 10, reps: 8, ...more });
+    await call('POST', '/api/agent/fitness/sets', bearer('mamba'), { sets: [
+      set('row', '2026-12-07'), set('row', '2026-12-12'), set('curl', '2026-12-12'), set('row', '2026-12-12', { kind: 'warmup' }),
+      set('curl', '2026-12-12', { reps: 0, durationS: 30 }), set('row', '2026-12-06'), set('row', '2026-11-09'), set('row', '2026-11-08'),
+      set('crow pose', '2026-12-12'), set('mystery', '2026-12-12'),
+    ] });
+    expect((await coach()).muscles).toEqual({ weeks: 4, unknown: 1, sets: [
+      { muscle: 'biceps', thisWeek: 2, average: 0.3 }, { muscle: 'lats', thisWeek: 2, average: 0.5 }] });
+  });
+
+  it('says whether recovery is known before anyone reads it as fine', async () => {
+    expect((await coach()).recovery).toBe('unknown');
+    for (let d = 0; d <= 6; d += 1) observe('resting_heart_rate', 55, START - d * DAY);
+    expect((await coach()).recovery).toBe('fine');
+    observe('resting_heart_rate', 90, START - 1000);
+    observe('resting_heart_rate', 90, START - 2000);
+    expect((await coach()).recovery).toBe('poor');
+  });
+
   it('moves a session to a free day, with the day it is expected on', async () => {
     await twoDays();
     await call('POST', '/api/ingest/phone/coach/accept', basic('a-phone'), { id: 'w' });

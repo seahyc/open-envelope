@@ -100,6 +100,7 @@ export function registerAgentReadRoutes(
   app.get('/api/agent/fitness/exercises', (c) => withAgent(c, (agent) => !shared(agent) ? NOT_SHARED : fitness.exercises(agent)));
   app.post('/api/agent/fitness/programs/import', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.importPrograms(agent, body)));
   app.post('/api/agent/fitness/exercises/import', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.importExercises(agent, body)));
+  app.put('/api/agent/fitness/exercises/muscles', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.setMuscles(agent, body)));
   app.put('/api/agent/fitness/exercises/load', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.setLoad(agent, body)));
   app.post('/api/agent/fitness/programs/propose', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.proposeProgram(agent, body)));
   app.post('/api/agent/fitness/programs/accept', (c) => withBody(c, (agent, body) => !shared(agent) ? NOT_SHARED : fitness.acceptProgram(agent, body)));
