@@ -19,6 +19,14 @@ export const RAISED_HEART_BPM = 7;
 export const LOW_VARIABILITY = 0.75;
 /** And the first session after this many days without one. */
 export const LONG_BREAK_DAYS = 14;
+/** Under this many days off, the first week back keeps about half to two thirds of the sets. From it on, the
+ * longer-break rule (about 10% lighter, from the coach that writes the plan) stands alone. */
+export const RETURN_BREAK_MAX_DAYS = 90;
+/** Still the first week back while the return session is fewer than this many days ago. */
+export const BACK_WINDOW_DAYS = 7;
+/** Share of working sets kept on a short-sleep or low day, and on the first week back. Rounded, at least one. */
+export const EASY_SHARE = 0.75;
+export const BACK_SHARE = 0.6;
 const BASELINE_DAYS = 14;
 const BASELINE_MIN_DAYS = 5;
 export const PAIN_NOTE = 'If your knee or anything else hurts, stop and see a professional.';
@@ -89,6 +97,8 @@ export interface Plan {
   daily?: { label: string; reason: string; exercises: PlanExercise[] };
   /** Days that are not in the program but belong to its weeks, so the coach can plan them again. */
   extra?: ProgramDay[];
+  /** An easy week: half the sets, same weights. Nothing makes its sessions easier still. */
+  easy?: boolean;
   acceptedAt?: number;
 }
 
@@ -164,7 +174,8 @@ export function parsePlan(json: string | undefined): Plan | null {
   }
   return {
     id: plan.id, ...(typeof plan.programId === 'string' ? { programId: plan.programId } : {}),
-    sessions, ...(daily?.exercises.length ? { daily } : {}), ...(extra ? { extra } : {}), acceptedAt: plan.acceptedAt,
+    sessions, ...(daily?.exercises.length ? { daily } : {}), ...(extra ? { extra } : {}),
+    ...(plan.easy === true ? { easy: true } : {}), acceptedAt: plan.acceptedAt,
   };
 }
 
@@ -346,35 +357,56 @@ function againstUsual(
   return { today: median(today), usual: median([...byDay.values()].map(median)) };
 }
 
-/** Why today should be easier, and whether anything was measured at all. Unknown values give no reason: nothing is guessed. */
+/** Why today should be easier, and whether anything was measured at all. Unknown values give no reason: nothing is guessed.
+ * `share` is the share of working sets to keep: the first week back keeps fewer than a low day; past 90 days off the
+ * longer-break rule stands as it was ('fewer': one set fewer). The strongest reduction wins; two never stack. */
 function easierBecause(
   db: Database.Database, memberId: string, sleepMinutes: number | null, now: number, tzOffsetMinutes: number,
-): { reasons: string[]; measured: boolean } {
+): { reasons: string[]; recovery: 'poor' | 'fine' | 'unknown'; share: number | 'fewer' | null } {
   const reasons: string[] = [];
   if (sleepMinutes !== null && sleepMinutes < SHORT_SLEEP_MINUTES) reasons.push('short sleep');
   const heart = againstUsual(db, memberId, 'resting_heart_rate', now, tzOffsetMinutes);
   if (heart && heart.today - heart.usual >= RAISED_HEART_BPM) reasons.push('resting heart rate above your usual');
   const variability = againstUsual(db, memberId, 'hrv_sdnn', now, tzOffsetMinutes);
   if (variability && variability.today <= variability.usual * LOW_VARIABILITY) reasons.push('heart rate variability below your usual');
+  // Time away is a reason of its own, and says nothing about recovery.
+  const recovery = reasons.length ? 'poor' : sleepMinutes !== null || heart || variability ? 'fine' : 'unknown';
   const today = localDay(now, tzOffsetMinutes);
-  const last = db.prepare(`
-    SELECT MAX(d) AS d FROM (
-      SELECT MAX(performed_on) AS d FROM fitness_sets WHERE member_id = @memberId AND performed_on < @today AND kind != 'mobility'
-      UNION ALL SELECT MAX(date((started_at + @offset) / 1000, 'unixepoch')) FROM fitness_workouts
+  const days = db.prepare(`
+    SELECT DISTINCT d FROM (
+      SELECT performed_on AS d FROM fitness_sets WHERE member_id = @memberId AND performed_on < @today AND kind != 'mobility'
+      UNION ALL SELECT date((started_at + @offset) / 1000, 'unixepoch') FROM fitness_workouts
         WHERE member_id = @memberId AND activity LIKE '%strength%' AND date((started_at + @offset) / 1000, 'unixepoch') < @today
-    )
-  `).get({ memberId, today, offset: tzOffsetMinutes * 60_000 }) as { d: string | null };
-  const away = last.d === null ? 0 : Math.round((Date.parse(today) - Date.parse(last.d)) / DAY_MS);
-  if (away >= LONG_BREAK_DAYS) reasons.push(`${away} days since your last session`);
-  return { reasons, measured: sleepMinutes !== null || heart !== null || variability !== null };
+    ) ORDER BY d DESC LIMIT ${BACK_WINDOW_DAYS + 1}
+  `).all({ memberId, today, offset: tzOffsetMinutes * 60_000 }) as Array<{ d: string }>;
+  const between = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS);
+  const away = days[0] ? between(days[0].d, today) : 0;
+  // The break that ended within the last few days, if any: every session of the first week back counts.
+  const ended = days.flatMap(({ d }, i) => (days[i + 1] && between(d, today) < BACK_WINDOW_DAYS ? [between(days[i + 1]!.d, d)] : []))
+    .find((gap) => gap >= LONG_BREAK_DAYS);
+  let share: number | 'fewer' | null = null;
+  if (away >= LONG_BREAK_DAYS) {
+    if (away < RETURN_BREAK_MAX_DAYS) {
+      reasons.push(`first week back after ${away} days off`);
+      share = BACK_SHARE;
+    } else {
+      reasons.push(`${away} days since your last session`);
+      share = 'fewer';
+    }
+  } else if (ended !== undefined && ended < RETURN_BREAK_MAX_DAYS) {
+    reasons.push(`first week back after ${ended} days off`);
+    share = BACK_SHARE;
+  }
+  return { reasons, recovery, share };
 }
 
 /** About a tenth more help, to the next 2.5 kg. Weight already added to the body stays. */
 const moreHelp = (kg: number | null): number | null =>
   kg === null || kg < 0 ? kg : kg === 0 ? 5 : Math.ceil((kg * 1.1) / 2.5 - 1e-9) * 2.5;
 
-/** One set fewer, more in reserve, and no increase in weight; with a machine's help, more of it. Never harder. */
-function eased(e: PlanExercise, because: string, assisted: Set<string>): PlanExercise {
+/** A share of the working sets (rounded, at least one), more in reserve, and no increase in weight; with a machine's
+ * help, more of it. 'fewer' is the longer-break rule as it was: one set fewer. Never harder. */
+function eased(e: PlanExercise, because: string, assisted: Set<string>, keep: number | 'fewer'): PlanExercise {
   const planned = e.held ? { ...e, ...e.held, setTargets: e.held.setTargets } : e;
   const helped = assisted.has(e.exercise.toLowerCase());
   const base = helped
@@ -382,15 +414,16 @@ function eased(e: PlanExercise, because: string, assisted: Set<string>): PlanExe
     : planned;
   const more = helped && [base, ...(base.setTargets ?? [])].some((s, i) => s.weightKg !== [planned, ...(planned.setTargets ?? [])][i]!.weightKg);
   const change = more ? 'more help' : e.held ? 'the increase waits' : e.durationS ? 'same hold' : 'same weight';
-  const sets = Math.max(1, e.sets - 1);
+  const sets = keep === 'fewer' ? Math.max(1, e.sets - 1) : Math.max(1, Math.round(e.sets * keep));
+  const cut = keep === 'fewer' ? (sets < e.sets ? ', one set fewer' : '') : sets < e.sets ? `, ${sets} of ${e.sets} sets` : '';
   return {
     ...base,
     held: undefined,
     sets,
     rir: Math.min(10, e.rir + 1),
     setTargets: base.setTargets?.slice(0, sets),
-    ...(e.reason ? { reason: `Easier for ${because}: ${change}${sets < e.sets ? ', one set fewer' : ''}.` } : {}),
-    alternatives: e.alternatives?.map((a) => eased(a, because, assisted)),
+    ...(e.reason ? { reason: `Easier for ${because}: ${change}${cut}.` } : {}),
+    alternatives: e.alternatives?.map((a) => eased(a, because, assisted, keep)),
   };
 }
 
@@ -423,12 +456,12 @@ export function coachView(
   // A proposal is shown while it still has something ahead of it.
   const proposed = draft?.sessions.filter((s) => s.date >= today) ?? [];
   const status = proposed.length ? 'draft' : planned.length ? 'active' : 'none';
-  const { reasons: found, measured } = easierBecause(db, memberId, sleepMinutes, now, tzOffsetMinutes);
+  const { reasons: found, recovery, share } = easierBecause(db, memberId, sleepMinutes, now, tzOffsetMinutes);
 
   const sets = db.prepare(`
-    SELECT exercise, weight_kg, reps, duration_s, source, source_ref FROM fitness_sets
+    SELECT exercise, weight_kg, reps, duration_s, rir, source, source_ref FROM fitness_sets
     WHERE member_id = ? AND performed_on = ? AND kind = 'working' ORDER BY COALESCE(performed_at, created_at), created_at, rowid
-  `).all(memberId, today) as Array<{ exercise: string; weight_kg: number; reps: number; duration_s: number | null; source: string; source_ref: string | null }>;
+  `).all(memberId, today) as Array<{ exercise: string; weight_kg: number; reps: number; duration_s: number | null; rir: number | null; source: string; source_ref: string | null }>;
   const midnight = Math.floor((now + tzOffsetMinutes * 60_000) / DAY_MS) * DAY_MS - tzOffsetMinutes * 60_000;
   const workouts = (db.prepare(`
     SELECT activity, started_at, ended_at FROM fitness_workouts WHERE member_id = ? ORDER BY started_at DESC LIMIT 3
@@ -443,18 +476,21 @@ export function coachView(
     : planned[0]?.planned_on === today
       ? plan?.sessions.find((s) => s.date === today) ?? { date: today, label: planned[0].label ?? 'Training', reason: '', exercises: [] }
       : undefined;
-  const reasons = detail && 'eased' in detail && detail.eased ? [...found, 'your request'] : found;
+  const easyWeek = (status === 'draft' ? draft : plan)?.easy === true;
+  const reasons = easyWeek ? [] : detail && 'eased' in detail && detail.eased ? [...found, 'your request'] : found;
   const done = new Set(sets.map((s) => s.exercise));
   const assisted = assistedExercises(db, memberId);
   const because = reasons.join(' and ');
+  const keep = reasons.length ? share ?? EASY_SHARE : null;
   const session = detail && {
     date: detail.date,
     label: detail.label,
     reason: detail.reason,
-    exercises: detail.exercises.map((e) => chosen(reasons.length ? eased(e, because, assisted) : e, done)).map((e) => ({
+    exercises: detail.exercises.map((e) => chosen(keep === null ? e : eased(e, because, assisted, keep), done)).map((e) => ({
       ...shown(e, assisted),
       logged: sets.filter((s) => s.exercise === e.exercise.toLowerCase()).map((s) => ({
-        weightKg: s.weight_kg, reps: s.reps, ...(s.duration_s === null ? {} : { durationS: s.duration_s }), key: s.source === 'companion' ? s.source_ref : null,
+        weightKg: s.weight_kg, reps: s.reps, ...(s.duration_s === null ? {} : { durationS: s.duration_s }),
+        ...(s.rir === null ? {} : { rir: s.rir }), key: s.source === 'companion' ? s.source_ref : null,
       })),
     })),
   };
@@ -484,7 +520,7 @@ export function coachView(
     trained: sets.length > 0 || workouts.some((w) => w.startedAt >= midnight),
     easier: reasons,
     /** `unknown` without a reading today: never a reason to do more. */
-    recovery: found.length ? 'poor' : measured ? 'fine' : 'unknown',
+    recovery,
     /** Hard sets for each muscle, this week and on average. */
     muscles: weeklySets(db, memberId, today),
     workouts,

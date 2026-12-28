@@ -156,7 +156,7 @@ describe('the training coach on the phone', () => {
     expect((await coach()).easier).toEqual(['resting heart rate above your usual']);
   });
 
-  it('holds back an increase, and one set, on a day the body or a long break says so', async () => {
+  it('holds back an increase on a day the body or a break says so', async () => {
     const raised = {
       ...exercise, weightKg: 42.5, reps: 8, reason: 'All sets reached 10 last time.', restS: 120,
       held: { reps: 10, weightKg: 40 },
@@ -173,7 +173,7 @@ describe('the training coach on the phone', () => {
     db.prepare('UPDATE personal_observations SET value = 40 WHERE observed_at = ?').run(START - 60_000);
     expect(await first()).toMatchObject({
       weightKg: 40, reps: 10, sets: 2, rir: 3,
-      reason: 'Easier for heart rate variability below your usual: the increase waits, one set fewer.',
+      reason: 'Easier for heart rate variability below your usual: the increase waits, 2 of 3 sets.',
       alternatives: [{ exercise: 'machine press', weightKg: 30, sets: 2, logged: [] }],
     });
 
@@ -181,9 +181,87 @@ describe('the training coach on the phone', () => {
     const lifted = (on: string) => call('POST', '/api/agent/fitness/sets', bearer('mamba'),
       { sets: [{ exercise: 'bench press', weightKg: 40, reps: 10, performedOn: on }] });
     await lifted('2026-11-28');
-    expect((await coach()).easier).toEqual(['14 days since your last session']);
+    expect((await coach()).easier).toEqual(['first week back after 14 days off']);
     await lifted('2026-11-29');
     expect((await coach()).easier).toEqual([]);
+  });
+
+  it('keeps three quarters of the working sets on a short-sleep day, at the same weights', async () => {
+    const lift = (sets: number) => ({ exercise: `lift ${sets}`, sets, reps: 10, rir: 2, weightKg: 40, reason: 'Same weight.' });
+    const raised = { ...lift(4), weightKg: 42.5, reps: 8, held: { reps: 10, weightKg: 40 } };
+    await propose({ id: 'week-1', sessions: [{ date: '2026-12-12', label: 'Upper', reason: '', exercises: [raised, lift(2), lift(1)] }] });
+    expect((await coach()).session.exercises.map((e: any) => e.sets)).toEqual([4, 2, 1]);
+    observe('sleep_core', null, START - 8 * 3_600_000, START - 3 * 3_600_000);
+    const view = await coach();
+    expect(view.easier).toEqual(['short sleep']);
+    expect(view.session.exercises.map((e: any) => [e.sets, e.weightKg, e.reps, e.rir])).toEqual([[3, 40, 10, 3], [2, 40, 10, 3], [1, 40, 10, 3]]);
+    expect(view.session.exercises[0].reason).toBe('Easier for short sleep: the increase waits, 3 of 4 sets.');
+  });
+
+  it('eases the first week back after 14 to 90 days off, the stronger reduction winning over a low day', async () => {
+    const lift = { exercise: 'bench press', sets: 4, reps: 10, rir: 2, weightKg: 40, reason: 'Same weight.' };
+    const week = { id: 'week-1', sessions: ['2026-12-12', '2026-12-15', '2026-12-16'].map((date) => ({ date, label: 'Upper', reason: '', exercises: [lift] })) };
+    await propose(week);
+    const lifted = (on: string) => call('POST', '/api/agent/fitness/sets', bearer('mamba'),
+      { sets: [{ exercise: 'bench press', weightKg: 40, reps: 10, performedOn: on }] });
+    const first = async () => (await coach()).session.exercises[0];
+    expect((await coach()).easier).toEqual([]);
+    await lifted('2026-11-22'); // 20 days since the last session
+    expect((await coach()).easier).toEqual(['first week back after 20 days off']);
+    expect((await coach()).recovery).toBe('unknown'); // time away is not poor recovery
+    expect(await first()).toMatchObject({ sets: 2, weightKg: 40, rir: 3, reason: 'Easier for first week back after 20 days off: same weight, 2 of 4 sets.' });
+    await lifted('2026-12-09'); // back 3 days ago, after 17 days off
+    expect((await coach()).easier).toEqual(['first week back after 17 days off']);
+    expect((await first()).sets).toBe(2);
+    observe('sleep_core', null, START - 8 * 3_600_000, START - 3 * 3_600_000);
+    expect((await coach()).easier).toEqual(['short sleep', 'first week back after 17 days off']);
+    expect((await first()).sets).toBe(2); // about half to two thirds, not three quarters of that again
+    db.prepare('DELETE FROM personal_observations').run();
+    await lifted('2026-12-11');
+    expect((await first()).sets).toBe(2); // the third session back is still in the first week
+    now = START + 3 * DAY; // the 7th day back
+    expect((await coach()).easier).toEqual(['first week back after 17 days off']);
+    now = START + 4 * DAY; // the 8th day back
+    expect((await coach()).easier).toEqual([]);
+    expect((await first()).sets).toBe(4);
+  });
+
+  it('keeps the longer-break rule past 90 days as it was, and does nothing under 14', async () => {
+    const lift = { exercise: 'bench press', sets: 4, reps: 10, rir: 2, weightKg: 40, reason: 'Same weight.' };
+    await propose({ id: 'week-1', sessions: [{ date: '2026-12-12', label: 'Upper', reason: '', exercises: [lift] }] });
+    const lifted = (on: string) => call('POST', '/api/agent/fitness/sets', bearer('mamba'),
+      { sets: [{ exercise: 'bench press', weightKg: 40, reps: 10, performedOn: on }] });
+    await lifted('2026-09-01'); // 102 days
+    expect((await coach()).easier).toEqual(['102 days since your last session']);
+    expect((await coach()).session.exercises[0]).toMatchObject({ sets: 3, reason: 'Easier for 102 days since your last session: same weight, one set fewer.' });
+    await lifted('2026-12-09'); // a 99-day break ended 3 days ago: the longer-break rule already had its say
+    expect((await coach()).easier).toEqual([]);
+    db.prepare('DELETE FROM fitness_sets').run();
+    await lifted('2026-11-29'); // 13 days
+    expect((await coach()).easier).toEqual([]);
+    expect((await coach()).session.exercises[0].sets).toBe(4);
+  });
+
+  it('takes reps in reserve from the phone, and leaves sets without it unchanged', async () => {
+    await propose();
+    const tap = (body: unknown) => call('POST', '/api/ingest/phone/coach/sets', basic('a-phone'), body);
+    expect((await tap({ key: 'rir-00000001', exercise: 'bench press', weightKg: 40, reps: 10, rir: 3 })).status).toBe(200);
+    expect(db.prepare('SELECT rir FROM fitness_sets WHERE source_ref = ?').get('rir-00000001')).toEqual({ rir: 3 });
+    expect((await coach()).session.exercises[0].logged).toEqual([{ weightKg: 40, reps: 10, rir: 3, key: 'rir-00000001' }]);
+    expect((await tap({ key: 'rir-00000002', exercise: 'bench press', weightKg: 40, reps: 10, rir: 11 })).status).toBe(400);
+    expect((await tap({ key: 'rir-00000003', exercise: 'bench press', weightKg: 40, reps: 9 })).status).toBe(200);
+    expect((await coach()).session.exercises[0].logged[1]).toEqual({ weightKg: 40, reps: 9, key: 'rir-00000003' });
+  });
+
+  it('keeps an easy week marked when it is accepted', async () => {
+    await propose({ ...draft, id: 'easy-1', easy: true });
+    await call('POST', '/api/ingest/phone/coach/accept', basic('a-phone'), { id: 'easy-1' });
+    expect((await planOf()).plan.easy).toBe(true);
+    const planned = (await coach()).session.exercises.map((e: any) => e.sets);
+    observe('sleep_core', null, START - 8 * 3_600_000, START - 3 * 3_600_000);
+    const after = await coach();
+    expect(after.session.exercises.map((e: any) => e.sets)).toEqual(planned); // already easy: never cut twice
+    expect([after.easier, after.recovery]).toEqual([[], 'poor']);
   });
 
   it('puts an alternative he does in the exercise\'s place, and leaves warm-ups out of the count', async () => {
@@ -261,9 +339,9 @@ describe('the training coach on the phone', () => {
       await propose(week(assisted, { ...assisted, held: undefined, weightKg: 0 }, { ...assisted, held: undefined, weightKg: -5 }));
       await ease();
       const [helped, none, added] = (await coach()).session.exercises;
-      expect(helped).toMatchObject({ weightKg: 27.5, sets: 2, reps: 10, reason: 'Easier for your request: more help, one set fewer.' });
+      expect(helped).toMatchObject({ weightKg: 27.5, sets: 2, reps: 10, reason: 'Easier for your request: more help, 2 of 3 sets.' });
       expect(none.weightKg).toBe(5);
-      expect(added).toMatchObject({ weightKg: -5, reason: 'Easier for your request: same weight, one set fewer.' });
+      expect(added).toMatchObject({ weightKg: -5, reason: 'Easier for your request: same weight, 2 of 3 sets.' });
     });
 
     it('goes on past no help to added weight, which other exercises never do', async () => {
