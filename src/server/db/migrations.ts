@@ -1185,6 +1185,50 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    // A training program (what the person trains, as they wrote it) and the exercises it uses. A program
+    // is one document per row: days, slots, alternatives and set targets are read and changed together.
+    // On sets: warm-ups, timed holds, the session a set belonged to, and rows imported as history,
+    // which are not news to anyone reading the event feed.
+    version: 31,
+    name: 'fitness_programs',
+    up: `
+      ALTER TABLE fitness_sets ADD COLUMN kind TEXT NOT NULL DEFAULT 'working';
+      ALTER TABLE fitness_sets ADD COLUMN duration_s REAL;
+      ALTER TABLE fitness_sets ADD COLUMN session TEXT;
+      ALTER TABLE fitness_sets ADD COLUMN history INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE IF NOT EXISTS fitness_programs (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('live', 'saved', 'archived')),
+        days_json TEXT NOT NULL,
+        source TEXT NOT NULL,
+        source_ref TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        FOREIGN KEY (member_id) REFERENCES household_members(id),
+        UNIQUE (member_id, source, source_ref)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_fitness_programs_live ON fitness_programs(member_id) WHERE status = 'live';
+      CREATE TABLE IF NOT EXISTS fitness_exercises (
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        exercise TEXT NOT NULL,
+        name TEXT NOT NULL,
+        equipment_json TEXT NOT NULL,
+        primary_json TEXT NOT NULL,
+        secondary_json TEXT NOT NULL,
+        notes TEXT,
+        source TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (member_id, exercise),
+        FOREIGN KEY (member_id) REFERENCES household_members(id)
+      );
+    `,
+  },
 ];
 
 export function runMigrations(

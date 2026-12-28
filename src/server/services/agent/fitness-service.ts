@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type Database from 'better-sqlite3';
+import { parseDays, ProgramError, type ProgramDay } from '../personal/program.js';
 import type { ReadAgent, ReadResult } from './agent-read-service.js';
 
 /**
@@ -21,6 +22,9 @@ const MAX_ITEMS = 500;
 const MAX_TEXT = 200;
 const MAX_NOTES = 2000;
 const MAX_JSON = 8000;
+/** A week with every alternative and set target is larger than the other profile facts. */
+const MAX_PLAN_JSON = 100_000;
+const PLAN_KEYS = new Set(['plan', 'plan_draft']);
 
 type Row = Record<string, unknown>;
 
@@ -72,6 +76,15 @@ function instant(value: unknown, field: string, required = true): number | null 
   }
   return Math.trunc(ms);
 }
+
+function setKind(value: unknown, field: string): 'working' | 'warmup' {
+  if (value === undefined || value === null || value === 'working') return 'working';
+  if (value === 'warmup') return 'warmup';
+  throw new FitnessInputError(`${field} must be working or warmup`);
+}
+
+const words = (value: unknown, field: string): string =>
+  JSON.stringify((Array.isArray(value) ? value : []).slice(0, 20).map((v) => text(v, field, 60)));
 
 function items(body: unknown, key: string): Row[] {
   const list = body && typeof body === 'object' ? (body as Row)[key] : undefined;
@@ -127,21 +140,23 @@ export class FitnessService {
     try {
       return { status: 200, body: this.db.transaction(fn)() };
     } catch (error) {
-      if (error instanceof FitnessInputError) return { status: 400, body: { error: error.message } };
+      if (error instanceof FitnessInputError || error instanceof ProgramError) return { status: 400, body: { error: error.message } };
       throw error;
     }
   }
 
   // --- writes ---------------------------------------------------------------------------------
 
+  /** `history: true` marks an import of old sets, which the event feed leaves out. */
   logSets(agent: ReadAgent, body: unknown): ReadResult {
     return this.write(agent, () => {
       const source = sourceOf(agent, body);
       const insert = this.db.prepare(`
         INSERT OR IGNORE INTO fitness_sets (id, household_id, member_id, performed_on, performed_at, exercise, gym,
-          weight_kg, reps, rir, workout_id, notes, source, source_ref, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          weight_kg, reps, rir, workout_id, notes, source, source_ref, created_at, kind, duration_s, session, history)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
+      const history = (body as Row).history === true ? 1 : 0;
       const existing = this.db.prepare('SELECT id FROM fitness_sets WHERE member_id = ? AND source = ? AND source_ref = ?');
       const ids: string[] = [];
       let inserted = 0;
@@ -160,7 +175,9 @@ export class FitnessService {
           num(item.rir, `sets[${i}].rir`, 0, 10, false),
           text(item.workoutId, `sets[${i}].workoutId`, 64, false),
           text(item.notes, `sets[${i}].notes`, MAX_NOTES, false),
-          source, ref, this.now(),
+          source, ref, this.now(), setKind(item.kind, `sets[${i}].kind`),
+          num(item.durationS, `sets[${i}].durationS`, 0, 86_400, false),
+          text(item.session, `sets[${i}].session`, MAX_TEXT, false), history,
         );
         if (result.changes > 0) {
           inserted += 1;
@@ -262,7 +279,8 @@ export class FitnessService {
           continue;
         }
         const json = JSON.stringify(value);
-        if (json === undefined || json.length > MAX_JSON) throw new FitnessInputError(`profile ${key}: a JSON value under ${MAX_JSON} bytes`);
+        const max = PLAN_KEYS.has(key) ? MAX_PLAN_JSON : MAX_JSON;
+        if (json === undefined || json.length > max) throw new FitnessInputError(`profile ${key}: a JSON value under ${max} bytes`);
         upsert.run(agent.householdId, agent.memberId, key, json, this.now(), sourceOf(agent, body));
       }
       return { profile: this.profileOf(agent.memberId) };
@@ -310,6 +328,75 @@ export class FitnessService {
     });
   }
 
+  /**
+   * Programs copied from another app, keyed by that app's own id. Repeating an import brings a copy up to
+   * date, but never touches one changed here since, and never takes over from another live program.
+   */
+  importPrograms(agent: ReadAgent, body: unknown): ReadResult {
+    return this.write(agent, () => {
+      const source = sourceOf(agent, body);
+      const out = { inserted: 0, updated: 0, unchanged: 0, kept: 0 };
+      const find = this.db.prepare(`
+        SELECT id, name, position, status, days_json, updated_by FROM fitness_programs WHERE member_id = ? AND source = ? AND source_ref = ?
+      `);
+      const live = this.db.prepare("SELECT id FROM fitness_programs WHERE member_id = ? AND status = 'live'");
+      for (const [i, item] of items(body, 'programs').entries()) {
+        const ref = text(item.sourceRef, `programs[${i}].sourceRef`)!;
+        const name = text(item.name, `programs[${i}].name`)!;
+        const position = Math.trunc(num(item.position, `programs[${i}].position`, 0, 1000)!);
+        const status = item.status;
+        if (status !== 'live' && status !== 'saved' && status !== 'archived') {
+          throw new FitnessInputError(`programs[${i}].status must be live, saved or archived`);
+        }
+        const days = JSON.stringify(parseDays(item.days));
+        const row = find.get(agent.memberId, source, ref) as Row | undefined;
+        if (row && row.updated_by !== source) {
+          out.kept += 1;
+          continue;
+        }
+        const current = live.get(agent.memberId) as { id: string } | undefined;
+        if (status === 'live' && current && current.id !== row?.id) throw new FitnessInputError('another program is live');
+        if (row && row.name === name && row.position === position && row.status === status && row.days_json === days) {
+          out.unchanged += 1;
+        } else if (row) {
+          this.db.prepare('UPDATE fitness_programs SET name = ?, position = ?, status = ?, days_json = ?, updated_at = ? WHERE id = ?')
+            .run(name, position, status, days, this.now(), row.id);
+          out.updated += 1;
+        } else {
+          this.db.prepare(`
+            INSERT INTO fitness_programs (id, household_id, member_id, name, position, status, days_json, source, source_ref, updated_at, updated_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(`fp-${crypto.randomBytes(8).toString('hex')}`, agent.householdId, agent.memberId, name, position, status, days,
+            source, ref, this.now(), source);
+          out.inserted += 1;
+        }
+      }
+      return out;
+    });
+  }
+
+  /** What an exercise needs and trains. The name is the key, as it is on sets. */
+  importExercises(agent: ReadAgent, body: unknown): ReadResult {
+    return this.write(agent, () => {
+      const source = sourceOf(agent, body);
+      const upsert = this.db.prepare(`
+        INSERT INTO fitness_exercises (household_id, member_id, exercise, name, equipment_json, primary_json, secondary_json, notes, source, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(member_id, exercise) DO UPDATE SET name = excluded.name, equipment_json = excluded.equipment_json,
+          primary_json = excluded.primary_json, secondary_json = excluded.secondary_json, notes = excluded.notes,
+          updated_at = excluded.updated_at WHERE fitness_exercises.source = excluded.source
+      `);
+      const list = items(body, 'exercises');
+      for (const [i, item] of list.entries()) {
+        const name = text(item.name, `exercises[${i}].name`)!;
+        upsert.run(agent.householdId, agent.memberId, name.toLowerCase(), name, words(item.equipment, 'equipment'),
+          words(item.primary, 'primary'), words(item.secondary, 'secondary'),
+          text(item.notes, `exercises[${i}].notes`, MAX_NOTES, false), source, this.now());
+      }
+      return { saved: list.length };
+    });
+  }
+
   // --- reads ----------------------------------------------------------------------------------
 
   private profileOf(memberId: string): Record<string, unknown> {
@@ -329,6 +416,7 @@ export class FitnessService {
       id: r.id, performedOn: r.performed_on, performedAt: r.performed_at, exercise: r.exercise, gym: r.gym,
       weightKg: r.weight_kg, reps: r.reps, rir: r.rir, workoutId: r.workout_id, notes: r.notes,
       source: r.source, sourceRef: r.source_ref, createdAt: r.created_at,
+      kind: r.kind, durationS: r.duration_s, session: r.session,
     };
   }
 
@@ -376,6 +464,36 @@ export class FitnessService {
         latestSets: latest.map((r) => this.setOut(r)),
         body: bodyLatest.map((b) => ({ metric: b.metric, value: b.value, unit: b.unit, measuredAt: b.measured_at })),
         counts,
+      },
+    };
+  }
+
+  programs(agent: ReadAgent): ReadResult {
+    const denied = this.guard(agent, false);
+    if (denied) return denied;
+    const rows = this.db.prepare('SELECT * FROM fitness_programs WHERE member_id = ? ORDER BY position, name').all(agent.memberId) as Row[];
+    return {
+      status: 200,
+      body: {
+        programs: rows.map((r) => ({
+          id: r.id, name: r.name, position: r.position, status: r.status, days: parseJson(r.days_json) as ProgramDay[],
+          source: r.source, sourceRef: r.source_ref, updatedAt: r.updated_at, updatedBy: r.updated_by,
+        })),
+      },
+    };
+  }
+
+  exercises(agent: ReadAgent): ReadResult {
+    const denied = this.guard(agent, false);
+    if (denied) return denied;
+    const rows = this.db.prepare('SELECT * FROM fitness_exercises WHERE member_id = ? ORDER BY exercise').all(agent.memberId) as Row[];
+    return {
+      status: 200,
+      body: {
+        exercises: rows.map((r) => ({
+          name: r.name, equipment: parseJson(r.equipment_json), primary: parseJson(r.primary_json),
+          secondary: parseJson(r.secondary_json), notes: r.notes, source: r.source,
+        })),
       },
     };
   }
