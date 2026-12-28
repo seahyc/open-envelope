@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import fs from 'fs';
 import type Database from 'better-sqlite3';
 import { logger } from '../../lib/logger.js';
 import { householdIdForMember } from '../../lib/member-identity.js';
@@ -28,8 +29,14 @@ import { DEFAULT_TZ_OFFSET_MIN } from '../phone/phone-service.js';
  * are separate namespaces, so this is never inferred from the token name. Left out, the token sees
  * no answered questions.
  *
+ * `AGENT_READ_TOKENS_FILE` names a file of the same entries, one a line (`#` starts a comment). It is read again
+ * whenever it changes, so removing a line ends that reader at its next request, without a restart. Replace it
+ * by renaming a new file over it, in a mounted folder: a single mounted file keeps pointing at the old one.
+ *
  * Scopes:
- * - `presence`: home / away / travelling / unknown, and how old that is. No coordinates.
+ * - `presence`: home / away / travelling / unknown, and how old that is. No coordinates, no motion.
+ * - `budget`: the budget's lines, totals and what is safe to spend. No payee, income, account or proposal.
+ * - `training`: sets, workouts and body metrics by day. No gym, clock time, note or source, which show places.
  * - `location`: the last point (coordinates, battery, motion) and recent place visits.
  * - `finance`: recent transactions, envelopes, the budget and the CFO snapshot (cfo-service.ts). It may also
  *   propose budget amounts, which change nothing until a person accepts them.
@@ -43,7 +50,9 @@ import { DEFAULT_TZ_OFFSET_MIN } from '../phone/phone-service.js';
  *   (fitness-service.ts). `fitness-write` also writes them. The only scope that writes.
  */
 
-export const AGENT_SCOPES = ['presence', 'location', 'finance', 'shared-finance', 'events', 'fitness', 'fitness-write'] as const;
+export const AGENT_SCOPES = [
+  'presence', 'location', 'finance', 'shared-finance', 'budget', 'events', 'training', 'fitness', 'fitness-write',
+] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 
 const budgetProposal = z.object({
@@ -191,8 +200,23 @@ export function decodeCursor(raw: string | undefined): { at: number; kind: numbe
   return { at: Number(match[1]), kind: Number(match[2]), id: match[3]! };
 }
 
+interface AgentEntry {
+  agent: Omit<ReadAgent, 'householdId'>;
+  digest: Buffer;
+}
+
+function agentEntry(name: string, memberId: string, scopes: AgentScope[], sha256hex: string, promptAgents: string[]): AgentEntry {
+  return {
+    agent: { name, memberId, scopes: new Set(scopes), promptAgents: new Set(promptAgents) },
+    digest: Buffer.from(sha256hex, 'hex'),
+  };
+}
+
 export class AgentReadService {
-  private agents = new Map<string, { agent: Omit<ReadAgent, 'householdId'>; digest: Buffer }>();
+  private agents = new Map<string, AgentEntry>();
+  /** Readers from `AGENT_READ_TOKENS_FILE`, replaced as a whole when the file changes. */
+  private fileAgents = new Map<string, AgentEntry>();
+  private tokensFile: { path: string; seen: string } | null = null;
   private failures: number[] = [];
   private shared: SharedRules = parseSharedRules('');
 
@@ -208,7 +232,8 @@ export class AgentReadService {
 
   /** The names of the tokens that read one member's data, with their scopes. */
   consumersFor(memberId: string): Array<{ name: string; scopes: AgentScope[] }> {
-    return [...this.agents.values()].filter((e) => e.agent.memberId === memberId)
+    this.refreshFile();
+    return [...this.agents.values(), ...this.fileAgents.values()].filter((e) => e.agent.memberId === memberId)
       .map((e) => ({ name: e.agent.name, scopes: [...e.agent.scopes].sort() }));
   }
 
@@ -276,7 +301,40 @@ export class AgentReadService {
 
   bootstrapFromEnv(env: NodeJS.ProcessEnv = process.env): void {
     this.shared = parseSharedRules(env.AGENT_SHARED_FINANCE);
-    for (const part of (env.AGENT_READ_TOKENS || '').split(',').map((item) => item.trim()).filter(Boolean)) {
+    for (const [name, entry] of this.parseEntries((env.AGENT_READ_TOKENS || '').split(','))) this.agents.set(name, entry);
+    this.tokensFile = env.AGENT_READ_TOKENS_FILE ? { path: env.AGENT_READ_TOKENS_FILE, seen: '' } : null;
+    this.refreshFile();
+  }
+
+  /** Reads the file again when it changed. One that cannot be read lets none of its readers in. */
+  private refreshFile(): void {
+    const file = this.tokensFile;
+    if (!file) return;
+    try {
+      const stat = fs.statSync(file.path, { bigint: true });
+      const seen = `${stat.ino}.${stat.size}.${stat.mtimeNs}.${stat.ctimeNs}`;
+      if (seen === file.seen) return;
+      const lines = fs.readFileSync(file.path, 'utf8').split('\n').map((line) => line.replace(/#.*/, ''));
+      const next = this.parseEntries(lines);
+      for (const name of next.keys()) {
+        if (!this.agents.has(name)) continue;
+        next.delete(name);
+        logger.warn('Agent read tokens file: name already in AGENT_READ_TOKENS, entry skipped', { name });
+      }
+      this.fileAgents = next;
+      file.seen = seen;
+      logger.info('Agent read tokens file loaded', { readers: [...next.keys()] });
+    } catch (error) {
+      this.fileAgents = new Map();
+      const code = (error as NodeJS.ErrnoException).code ?? 'unreadable';
+      if (file.seen !== code) logger.warn('Agent read tokens file unreadable: its readers are refused', { code });
+      file.seen = code;
+    }
+  }
+
+  private parseEntries(parts: string[]): Map<string, AgentEntry> {
+    const entries = new Map<string, AgentEntry>();
+    for (const part of parts.map((item) => item.trim()).filter(Boolean)) {
       const [name, memberSlug, scopeList, hash, askerList, ...extra] = part.split(':');
       if (!name || !memberSlug || !scopeList || !hash || !AGENT_NAME.test(name) || !/^[0-9a-f]{64}$/.test(hash)
         || extra.length > 0) {
@@ -300,27 +358,30 @@ export class AgentReadService {
         logger.warn('Agent read token skipped: unknown household member', { name });
         continue;
       }
-      this.addAgent(name, member.id, [...scopes], hash, promptAgents);
+      entries.set(name, agentEntry(name, member.id, [...scopes], hash, promptAgents));
     }
+    return entries;
   }
 
   addAgent(name: string, memberId: string, scopes: AgentScope[], sha256hex: string, promptAgents: string[] = []): void {
-    this.agents.set(name, {
-      agent: { name, memberId, scopes: new Set(scopes), promptAgents: new Set(promptAgents) },
-      digest: Buffer.from(sha256hex, 'hex'),
-    });
+    this.agents.set(name, agentEntry(name, memberId, scopes, sha256hex, promptAgents));
   }
 
-  /** Token form `oer.<name>.<secret>`. Throttles after many failures a minute, across all names. */
+  /**
+   * Token form `oer.<name>.<secret>`. Only failures are throttled: strangers guessing must not lock out the
+   * readers whose token is right.
+   */
   authenticate(authorization: string | null | undefined): ReadAgent | 'throttled' | null {
-    if (this.agents.size === 0) return null;
-    const now = this.now();
-    this.failures = this.failures.filter((at) => now - at < RATE_WINDOW_MS);
-    if (this.failures.length >= AUTH_FAILURE_MAX) return 'throttled';
+    this.refreshFile();
+    if (this.agents.size === 0 && this.fileAgents.size === 0) return null;
     const match = (authorization || '').match(/^Bearer\s+(oer)\.([a-z][a-z0-9-]{0,23})\.(\S{24,200})$/i);
-    const entry = match && match[1]!.toLowerCase() === TOKEN_PREFIX ? this.agents.get(match[2]!) : undefined;
+    const entry = match && match[1]!.toLowerCase() === TOKEN_PREFIX
+      ? this.agents.get(match[2]!) ?? this.fileAgents.get(match[2]!) : undefined;
     const presented = Buffer.from(sha256Hex(`${TOKEN_PREFIX}.${match?.[2] ?? ''}.${match?.[3] ?? ''}`), 'hex');
     if (!entry || !crypto.timingSafeEqual(presented, entry.digest)) {
+      const now = this.now();
+      this.failures = this.failures.filter((at) => now - at < RATE_WINDOW_MS);
+      if (this.failures.length >= AUTH_FAILURE_MAX) return 'throttled';
       this.failures.push(now);
       return null;
     }
@@ -383,7 +444,7 @@ export class AgentReadService {
         reason,
         lastSeenAt: point?.recorded_at ?? null,
         ageSeconds: point ? Math.round((now - point.recorded_at) / 1000) : null,
-        motion: grant.level === 'precise' ? extra.motion ?? null : null,
+        motion: grant.level === 'precise' && agent.scopes.has('location') ? extra.motion ?? null : null,
       },
     };
   }
@@ -480,6 +541,11 @@ export class AgentReadService {
 
   /** The budget the person sees. `safe.cents` is an upper limit; say `partial.note` with it. */
   budget(agent: ReadAgent): ReadResult {
+    if (agent.scopes.has('budget') && !agent.scopes.has('finance')) {
+      if (!this.canViewFinance(agent)) return { status: 403, body: { error: 'not_shared' } };
+      const { month, started, lines, totals, safe } = new BudgetService(this.db, this.now).state();
+      return { status: 200, body: { month, started, lines, totals, safe } };
+    }
     return this.withFinance(agent, () => ({ status: 200, body: new BudgetService(this.db, this.now).state() as unknown as Record<string, unknown> }));
   }
 

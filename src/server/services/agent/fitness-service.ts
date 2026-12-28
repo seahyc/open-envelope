@@ -118,6 +118,11 @@ function isoDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+/** The person's own day (Singapore), as `summary` counts training days. */
+function localDay(ms: number): string {
+  return isoDay(ms + 8 * 3_600_000);
+}
+
 function parseJson(raw: unknown): unknown {
   try {
     return JSON.parse(String(raw));
@@ -131,6 +136,11 @@ export class FitnessService {
 
   private canRead(agent: ReadAgent): boolean {
     return agent.scopes.has('fitness') || agent.scopes.has('fitness-write');
+  }
+
+  /** `training` alone: the same rows by day, without what shows where or when the person was. */
+  private byDayOnly(agent: ReadAgent): boolean {
+    return agent.scopes.has('training') && !this.canRead(agent);
   }
 
   private guard(agent: ReadAgent, write: boolean): ReadResult | null {
@@ -587,7 +597,8 @@ export class FitnessService {
   }
 
   sets(agent: ReadAgent, query: { days?: string; exercise?: string; limit?: string }): ReadResult {
-    const denied = this.guard(agent, false);
+    const byDay = this.byDayOnly(agent);
+    const denied = byDay ? null : this.guard(agent, false);
     if (denied) return denied;
     const days = clampInt(query.days, 90, 1, 3660);
     const limit = clampInt(query.limit, 500, 1, 5000);
@@ -597,11 +608,15 @@ export class FitnessService {
       SELECT * FROM fitness_sets WHERE member_id = ? AND performed_on >= ? AND (? = '' OR exercise = ?)
       ORDER BY performed_on DESC, COALESCE(performed_at, 0) DESC, created_at DESC, id DESC LIMIT ?
     `).all(agent.memberId, since, exercise, exercise, limit) as Row[];
-    return { status: 200, body: { days, sets: rows.map((r) => this.setOut(r)) } };
+    const out = byDay ? (r: Row) => ({
+      performedOn: r.performed_on, exercise: r.exercise, weightKg: r.weight_kg, reps: r.reps, rir: r.rir, durationS: r.duration_s, kind: r.kind,
+    }) : (r: Row) => this.setOut(r);
+    return { status: 200, body: { days, sets: rows.map(out) } };
   }
 
   workouts(agent: ReadAgent, query: { days?: string; limit?: string }): ReadResult {
-    const denied = this.guard(agent, false);
+    const byDay = this.byDayOnly(agent);
+    const denied = byDay ? null : this.guard(agent, false);
     if (denied) return denied;
     const days = clampInt(query.days, 90, 1, 3660);
     const limit = clampInt(query.limit, 500, 1, 5000);
@@ -612,7 +627,11 @@ export class FitnessService {
       status: 200,
       body: {
         days,
-        workouts: rows.map((r) => ({
+        workouts: rows.map((r) => byDay ? {
+          on: localDay(Number(r.started_at)), activity: r.activity,
+          minutes: r.ended_at == null ? null : Math.round((Number(r.ended_at) - Number(r.started_at)) / 60_000),
+          energyKcal: r.energy_kcal, distanceM: r.distance_m, avgHr: r.avg_hr,
+        } : ({
           id: r.id, startedAt: r.started_at, endedAt: r.ended_at, activity: r.activity, gym: r.gym,
           energyKcal: r.energy_kcal, distanceM: r.distance_m, avgHr: r.avg_hr, notes: r.notes,
           source: r.source, sourceRef: r.source_ref,
@@ -622,7 +641,8 @@ export class FitnessService {
   }
 
   body(agent: ReadAgent, query: { days?: string; metric?: string }): ReadResult {
-    const denied = this.guard(agent, false);
+    const byDay = this.byDayOnly(agent);
+    const denied = byDay ? null : this.guard(agent, false);
     if (denied) return denied;
     const days = clampInt(query.days, 365, 1, 3660);
     const metric = (query.metric || '').trim();
@@ -632,7 +652,7 @@ export class FitnessService {
     `).all(agent.memberId, this.now() - days * 86_400_000, metric, metric) as Row[];
     return {
       status: 200,
-      body: { days, metrics: rows.map((r) => ({ metric: r.metric, value: r.value, unit: r.unit, measuredAt: r.measured_at, source: r.source })) },
+      body: { days, metrics: rows.map((r) => byDay ? { metric: r.metric, value: r.value, unit: r.unit, on: localDay(Number(r.measured_at)) } : ({ metric: r.metric, value: r.value, unit: r.unit, measuredAt: r.measured_at, source: r.source })) },
     };
   }
 }

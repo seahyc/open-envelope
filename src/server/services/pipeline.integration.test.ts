@@ -76,7 +76,7 @@ Transaction alert: Your OCBC card ending in xxxx was used at WHOLE FOODS MARKET 
     expect(Math.abs(pendingTx.amount_cents - (-4567))).toBeLessThan(100);
 
     const statementCsv = Buffer.from(`Date,Description,Amount,Account
-${new Date().toISOString().split('T')[0]},WHOLE FOODS MARKET,-45.67,xxxx
+${new Date(Date.now() + 8 * 3_600_000).toISOString().split('T')[0]},WHOLE FOODS MARKET,-45.67,xxxx
 `);
 
     const result2 = await importService.import('ocbc-statement.csv', statementCsv);

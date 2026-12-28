@@ -15,3 +15,4 @@ test-results/
 playwright-report/
 age-key.txt
 *.age
+.worktrees/

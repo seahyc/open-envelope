@@ -459,12 +459,16 @@ node scripts/mint-agent-token.mjs mamba alex location+finance+events mamba
 # env=mamba:alex:location+finance+events:<sha256>:mamba
 ```
 
+To remove a reader without a restart, keep entries in a file instead: `AGENT_READ_TOKENS_FILE=/run/readers/readers`, one entry a line, `#` for comments. The server reads it again when it changes, so a removed line is refused at its next request. Mount the folder read-only and replace the file by renaming a new one over it; a single mounted file keeps pointing at the old one. If the file is missing, none of its readers gets in. A name also in `AGENT_READ_TOKENS` is skipped.
+
 The optional last field lists the phone agents (names in `PHONE_AGENTS`) whose answered questions the token may read in `/api/agent/events`, joined with `+`. Read-token names and phone agent names are separate, so nothing is inferred from the token's name: without the field the feed carries no `phone.answer` events. To grant it on an existing token, append `:<agent>` to its entry in `AGENT_READ_TOKENS`; the hash does not change.
 
 | Scope | Route | What |
 | --- | --- | --- |
 | any | `GET /api/agent/whoami` | The token's name, member, scopes and the phone agents whose answers it reads |
-| `presence` or `location` | `GET /api/agent/presence` | `home`, `away`, `travelling` (over 50 km from home) or `unknown`, the age of the last point and the motion. No coordinates |
+| `presence` or `location` | `GET /api/agent/presence` | `home`, `away`, `travelling` (over 50 km from home) or `unknown`, and the age of the last point; the motion only with `location`. No coordinates |
+| `budget` | `GET /api/agent/budget` | Only `month`, `started`, `lines`, `totals` and `safe`: no payee, income, account or proposal, and it cannot propose |
+| `training` | `GET /api/agent/fitness/sets`, `/workouts`, `/body` | The same rows by day, without gym, clock time, notes or source, which would show where the person was |
 | `location` | `GET /api/agent/location?hours=24` | The last point (coordinates, battery, motion, network) and place visits in the window |
 | `finance` | `GET /api/agent/transactions?days=7&limit=50` | Transactions with account and envelope names |
 | `finance` | `GET /api/agent/envelopes` | Envelopes and monthly targets |
@@ -487,7 +491,9 @@ Writes are idempotent: `source` (the token's name, or the body's `source`) and `
 
 `AGENT_SHARED_FINANCE` says which money is shared, for a token that answers someone the owner shares a household with: comma-separated rules, set by the owner, never per transaction. `account:<name or alias>` (a joint account or card), `category:<prefix>` (the category or any under it, e.g. `expenses.personal-expenses.housing`), `envelope-owner:<owner>` (transactions in envelopes with that owner, e.g. `shared`, and only those envelopes), `counterparty:<word>` (transfers whose merchant text names that person). Unset, a `shared-finance` token sees no transaction and no envelope.
 
-Home is `AGENT_HOME=lat,lng` when set, otherwise the place with the most time spent in the last 60 days. Twenty failed sign-ins in a minute pause the routes for a minute.
+Home is `AGENT_HOME=lat,lng` when set, otherwise the place with the most time spent in the last 60 days. After twenty failed sign-ins in a minute, further wrong tokens get 429; a right token always works.
+
+Each read is logged with the reader's name, the route, the status and the number of rows, never the query or the content.
 
 Keep `/api/agent/` off the Cloudflare Access bypass. Assistants on the same server call the container directly; publish it on loopback only, for example `ports: ["127.0.0.1:3101:3100"]` in `docker-compose.override.yml`.
 

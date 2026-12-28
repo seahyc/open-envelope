@@ -1,4 +1,5 @@
 import type { Context, Hono } from 'hono';
+import { logger } from '../lib/logger.js';
 import { runWithHouseholdAsync } from '../lib/tenancy.js';
 import type { AgentReadService, ReadAgent, ReadResult } from '../services/agent/agent-read-service.js';
 import type { FitnessService } from '../services/agent/fitness-service.js';
@@ -28,6 +29,9 @@ export function registerAgentReadRoutes(
 
   const respond = async (c: Context, agent: ReadAgent, fn: (agent: ReadAgent) => ReadResult) => {
     const result = await runWithHouseholdAsync(agent.householdId, async () => fn(agent));
+    // Who read what kind, and how much. Never the query or the content.
+    const rows = Math.max(0, ...Object.values(result.body ?? {}).filter(Array.isArray).map((list) => list.length));
+    logger.info('Reader', { reader: agent.name, method: c.req.method, route: c.req.routePath, status: result.status, rows });
     if (result.body == null) return new Response(null, { status: result.status });
     return c.json(result.body, result.status as 200);
   };
