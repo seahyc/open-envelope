@@ -1246,6 +1246,12 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    version: 33,
+    name: 'exercise_load',
+    // 'added' weight to lift, or 'assistance' from a machine, where less is harder.
+    up: "ALTER TABLE fitness_exercises ADD COLUMN load TEXT NOT NULL DEFAULT 'added' CHECK (load IN ('added', 'assistance'));",
+  },
 ];
 
 export function runMigrations(

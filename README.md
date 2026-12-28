@@ -473,9 +473,10 @@ The optional last field lists the phone agents (names in `PHONE_AGENTS`) whose a
 | `shared-finance` | `GET /api/agent/transactions`, `GET /api/agent/envelopes` | Only the household's shared money: what `AGENT_SHARED_FINANCE` names (below). Nothing when it is empty |
 | `events` | `GET /api/agent/events?after=<cursor>&limit=100` | Change feed, oldest first: `location.arrived`, `location.left`, `location.point` (first point in each 15 minutes and every motion change), `phone.answer` (only for the token's listed phone agents), and logged training (`fitness.set`, `fitness.workout`). Resume with `next`; `more: true` means read again now |
 | `fitness` | `GET /api/agent/fitness/summary?days=60` | Profile, gym calibrations, planned sessions, days trained, the latest set per exercise, latest body metrics |
-| `fitness` | `GET /api/agent/fitness/sets?days=90&exercise=squat` | Sets, newest first |
+| `fitness` | `GET /api/agent/fitness/sets?days=90&exercise=squat` | Sets, newest first. For an exercise with `load: "assistance"`, `weightKg` is the machine's help: less is harder, 0 is none, below 0 is weight added to the body |
 | `fitness` | `GET /api/agent/fitness/workouts?days=90` / `GET /api/agent/fitness/body?metric=bodyweight_kg` | Workouts (gym or Health) and body metrics |
-| `fitness-write` | `POST /api/agent/fitness/sets` | `{"sets": [{exercise, weightKg, reps, performedOn or performedAt, gym?, rir?, notes?, sourceRef?}]}` |
+| `fitness-write` | `POST /api/agent/fitness/sets` | `{"sets": [{exercise, weightKg, reps, performedOn or performedAt, gym?, rir?, durationS?, kind?, notes?, sourceRef?}]}`. A hold has `reps: 0` and `durationS`; `kind` is `working`, `warmup` or `mobility` (optional stretching, which never makes a training day) |
+| `fitness-write` | `PUT /api/agent/fitness/exercises/load` | `{exercise, load}` with `added` (the default) or `assistance`: what the weight of an exercise in the library means. An import never changes it |
 | `fitness-write` | `POST /api/agent/fitness/workouts` | `{"workouts": [{activity, startedAt, endedAt?, gym?, energyKcal?, distanceM?, avgHr?, sourceRef?}]}` |
 | `fitness-write` | `POST /api/agent/fitness/body` | `{"metrics": [{metric, value, unit, measuredAt, sourceRef?}]}` |
 | `fitness-write` | `PUT /api/agent/fitness/profile` | `{"fields": {goal, training_age, injuries, …}}`; `null` removes a key |
