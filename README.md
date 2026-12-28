@@ -419,7 +419,7 @@ With `CONTEXT_PHONE=1` it also takes questions from assistants and sends back th
 | Phone | Basic, the location device's id and secret | `POST /api/ingest/phone/register` | APNs token, `production` or `sandbox`, bundle id, and a P-256 public key (X9.63, base64) |
 | Phone | same | `GET /api/ingest/phone/prompts` | Open questions |
 | Phone | same | `POST /api/ingest/phone/prompts/:id/answer` | `{"kind":"option","option":"yes"}`, `{"kind":"text","text":"..."}`, `{"kind":"never_here"}` or `{"kind":"dismissed"}` |
-| Phone | same | `POST /api/ingest/phone/coach/sets` | A set done: `{"key","exercise","weightKg","reps"}`, with `at` (ms) when it was done earlier, up to 14 days; `DELETE .../coach/sets/:key` takes it back |
+| Phone | same | `POST /api/ingest/phone/coach/sets` | A set done: `{"key","exercise","weightKg","reps"}`, with `rir` when known (how many more reps were left), and `at` (ms) when it was done earlier, up to 14 days; `DELETE .../coach/sets/:key` takes it back |
 | Phone | same | `POST /api/ingest/phone/coach/session` | Change a planned day: `{"date"}` with one of `"swap":{"exercise","with"}`, `"ease":true` or `"moveTo":"YYYY-MM-DD"`. Safe to repeat. Agents have the same at `/api/agent/fitness/session` |
 | Phone | same | `POST /api/ingest/phone/coach/accept` | `{"id"}` of the proposed training week. Today's session is in `GET .../today` under `coach` |
 | Phone | same | `GET /api/ingest/phone/screens?platform=&version=` | Screens, cards, order, labels and enabled features for this person, the minimum app version and whether this one must update |
