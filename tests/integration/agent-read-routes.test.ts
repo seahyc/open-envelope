@@ -69,11 +69,13 @@ describe('read-only assistant routes', () => {
     expect((await (await get('/api/agent/whoami', WORK_TOKEN)).json()).promptAgents).toEqual(['chris']);
   });
 
-  it('throttles after many failures', async () => {
-    for (let i = 0; i < 20; i += 1) await get('/api/agent/whoami', `oer.mamba.${'y'.repeat(43)}`);
-    expect((await get('/api/agent/whoami', MAMBA_TOKEN)).status).toBe(429);
-    now += 61_000;
+  it('throttles guesses without locking out a right token', async () => {
+    const wrong = `oer.mamba.${'y'.repeat(43)}`;
+    for (let i = 0; i < 20; i += 1) expect((await get('/api/agent/whoami', wrong)).status).toBe(401);
+    expect((await get('/api/agent/whoami', wrong)).status).toBe(429);
     expect((await get('/api/agent/whoami', MAMBA_TOKEN)).status).toBe(200);
+    now += 61_000;
+    expect((await get('/api/agent/whoami', wrong)).status).toBe(401);
   });
 
   it('keeps each token to its scopes', async () => {
