@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import Database from 'better-sqlite3';
 import { runMigrations } from '../../src/server/db/migrations.js';
 import { DEFAULT_HOUSEHOLD_ID, TENANT_TABLES } from '../../src/server/lib/tenancy.js';
-import { BudgetService } from '../../src/server/services/budget-service.js';
 
 const LINE_COUNT = 1018;
 
@@ -135,7 +134,6 @@ describe('v13 household tenancy migration', () => {
 
     const after = checksum(db);
     expect(after).toEqual(before);
-    expect(new BudgetService(db).getReadyToAssign('2024-03')).toBe(before.income);
 
     for (const table of TENANT_TABLES) {
       const exists = db.prepare(

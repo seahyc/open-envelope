@@ -77,6 +77,7 @@ export const TENANT_TABLES = [
   'payslips',
   'account_balances',
   'folder_checks',
+  'budget_proposals',
 ] as const;
 
 export type TenantTable = (typeof TENANT_TABLES)[number];

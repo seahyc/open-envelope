@@ -23,8 +23,8 @@ describe('LLM Guards', () => {
     `);
 
     db.exec(`
-      INSERT INTO envelopes (id, name, owner, created_at)
-      VALUES ('test-envelope', 'Test Envelope', 'shared', ${now})
+      INSERT INTO envelopes (id, name, owner, budget, created_at)
+      VALUES ('test-envelope', 'Test Envelope', 'shared', '{"kind":"everyday","categories":[],"since":"2024-01","position":0}', ${now})
     `);
 
     budgetService = new BudgetService(db);
@@ -34,19 +34,19 @@ describe('LLM Guards', () => {
 
   it('rejects LLM-sourced budget allocations', () => {
     expect(() => {
-      budgetService.allocate('test-envelope', '2024-01', 10000, 'llm');
+      budgetService.setAmount('test-envelope', 10000, 'llm');
     }).toThrow(/GUARD.*LLM-sourced.*budget allocation/i);
   });
 
   it('rejects LLM-fallback budget allocations', () => {
     expect(() => {
-      budgetService.allocate('test-envelope', '2024-01', 10000, 'llm-fallback');
+      budgetService.moveMoney('test-envelope', 'other', 10000, 'llm-fallback');
     }).toThrow(/GUARD.*LLM-sourced.*budget allocation/i);
   });
 
   it('allows user-sourced budget allocations', () => {
     expect(() => {
-      budgetService.allocate('test-envelope', '2024-01', 10000, 'user');
+      budgetService.setAmount('test-envelope', 10000, 'user');
     }).not.toThrow();
   });
 

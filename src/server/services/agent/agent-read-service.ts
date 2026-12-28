@@ -3,6 +3,8 @@ import type Database from 'better-sqlite3';
 import { logger } from '../../lib/logger.js';
 import { householdIdForMember } from '../../lib/member-identity.js';
 import { DEFAULT_HOUSEHOLD_ID } from '../../lib/tenancy.js';
+import { z } from 'zod';
+import { BudgetError, BudgetService } from '../budget-service.js';
 import { CfoService } from '../cfo-service.js';
 import { financeSharedWith } from '../../lib/privacy.js';
 import { haversineMeters } from '../context/place-visits.js';
@@ -29,7 +31,8 @@ import { DEFAULT_TZ_OFFSET_MIN } from '../phone/phone-service.js';
  * Scopes:
  * - `presence`: home / away / travelling / unknown, and how old that is. No coordinates.
  * - `location`: the last point (coordinates, battery, motion) and recent place visits.
- * - `finance`: recent transactions, envelopes, a month's budget and the CFO snapshot (cfo-service.ts).
+ * - `finance`: recent transactions, envelopes, the budget and the CFO snapshot (cfo-service.ts). It may also
+ *   propose budget amounts, which change nothing until a person accepts them.
  * - `shared-finance`: only the household's shared money, as `AGENT_SHARED_FINANCE` defines it (see
  *   `parseSharedRules`): transactions on shared accounts, in shared categories or envelopes, or to and from
  *   named people, and only the shared envelopes. Empty rules (the default) share nothing. For an assistant
@@ -43,6 +46,10 @@ import { DEFAULT_TZ_OFFSET_MIN } from '../phone/phone-service.js';
 export const AGENT_SCOPES = ['presence', 'location', 'finance', 'shared-finance', 'events', 'fitness', 'fitness-write'] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 
+const budgetProposal = z.object({
+  reason: z.string().trim().min(1).max(300),
+  changes: z.array(z.object({ id: z.string().max(64), monthlyCents: z.number().int().min(0).max(1e9) })).min(1).max(20),
+});
 const AGENT_NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const TOKEN_PREFIX = 'oer';
 const AUTH_FAILURE_MAX = 20;
@@ -459,9 +466,33 @@ export class AgentReadService {
 
   /** The same facts the home screen shows. Read `complete` and `missing` before quoting a figure. */
   cfo(agent: ReadAgent): ReadResult {
+    return this.withFinance(agent, () => ({ status: 200, body: new CfoService(this.db, this.now).snapshot(agent.householdId) as unknown as Record<string, unknown> }));
+  }
+
+  /** The budget the person sees. `safe.cents` is an upper limit; say `partial.note` with it. */
+  budget(agent: ReadAgent): ReadResult {
+    return this.withFinance(agent, () => ({ status: 200, body: new BudgetService(this.db, this.now).state() as unknown as Record<string, unknown> }));
+  }
+
+  /** New monthly amounts for lines in the budget. The person sees them as a proposal and decides. */
+  proposeBudget(agent: ReadAgent, body: unknown): ReadResult {
+    return this.withFinance(agent, () => {
+      const parsed = budgetProposal.safeParse(body);
+      if (!parsed.success) return { status: 400, body: { error: 'reason, and 1 to 20 changes of { id, monthlyCents }' } };
+      try {
+        const id = new BudgetService(this.db, this.now).propose(agent.name, parsed.data.reason, parsed.data.changes);
+        return { status: 201, body: { id, status: 'waiting for the person to accept' } };
+      } catch (error) {
+        if (error instanceof BudgetError) return { status: error.status, body: { error: error.message } };
+        throw error;
+      }
+    });
+  }
+
+  private withFinance(agent: ReadAgent, fn: () => ReadResult): ReadResult {
     if (!agent.scopes.has('finance')) return { status: 403, body: { error: 'scope' } };
     if (!this.canViewFinance(agent)) return { status: 403, body: { error: 'not_shared' } };
-    return { status: 200, body: new CfoService(this.db, this.now).snapshot(agent.householdId) as unknown as Record<string, unknown> };
+    return fn();
   }
 
   envelopes(agent: ReadAgent): ReadResult {

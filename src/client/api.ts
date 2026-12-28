@@ -50,14 +50,15 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   if (!response.ok) {
+    let told = '';
     let message = `Couldn't load (${response.status}). Nothing was saved.`;
     if (contentType.includes('application/json')) {
       const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
-      if (body.message) message = body.message;
+      if (body.message) message = told = body.message;
       else if (body.error) message = `${body.error} (${response.status}). Nothing was saved.`;
     }
     const error = new ApiClientError('server', message, response.status);
-    if (response.status === 409) {
+    if (response.status === 409 && !told) {
       error.message = 'Already resolved.';
     }
     throw error;

@@ -21,8 +21,8 @@ const TABS: Array<{ id: Route; label: string; icon: string }> = [
   { id: 'activity', label: 'Activity', icon: 'ledger' },
   { id: 'add', label: 'Add or fix', icon: 'accounts' },
 ];
-/** Pages opened from a tab. Budget and Pipeline are kept at their addresses only. */
-const PARENT: Partial<Record<Route, Route>> = { review: 'add', reconcile: 'add', connections: 'add', household: 'add' };
+/** Pages opened from a tab. Pipeline is kept at its address only. */
+const PARENT: Partial<Record<Route, Route>> = { review: 'add', reconcile: 'add', connections: 'add', household: 'add', budget: 'home' };
 const WIDE = new Set<Route>(['reconcile', 'pipeline']);
 
 export function App() {
@@ -149,14 +149,14 @@ export function App() {
       </nav>
 
       <main className={`shell-main ${WIDE.has(route) ? 'wide' : ''}`}>
-        {PARENT[route] ? <button type="button" className="link-btn back" onClick={() => go(PARENT[route]!)}>← Add or fix</button> : null}
+        {PARENT[route] ? <button type="button" className="link-btn back" onClick={() => go(PARENT[route]!)}>← {TABS.find((tab) => tab.id === PARENT[route])!.label}</button> : null}
         {route === 'home' && (
-          <HomeView onEnterBalances={() => { setEntering(true); go('add'); }} onAdd={() => go('add')} onActivity={() => go('activity')} />
+          <HomeView onEnterBalances={() => { setEntering(true); go('add'); }} onAdd={() => go('add')} onActivity={() => go('activity')} onBudget={() => go('budget')} />
         )}
         {route === 'activity' && <ActivityView onCount={setQuestionCount} />}
         {route === 'add' && <AddFixView entering={entering} onEntered={entered} go={go} />}
         {route === 'review' && <ReviewView onBudget={() => go('activity')} />}
-        {route === 'budget' && <BudgetView />}
+        {route === 'budget' && <BudgetView onSort={() => go('activity')} />}
         {route === 'reconcile' && <ReconcileView />}
         {route === 'pipeline' && <PipelineView />}
         {route === 'connections' && <ConnectionsView />}

@@ -4,7 +4,7 @@ import { runMigrations } from '../../src/server/db/migrations.js';
 import { DEFAULT_HOUSEHOLD_ID, runWithHousehold } from '../../src/server/lib/tenancy.js';
 import { OnboardingService } from '../../src/server/services/onboarding-service.js';
 import { BudgetService } from '../../src/server/services/budget-service.js';
-import { CfoService } from '../../src/server/services/cfo-service.js';
+import { CfoService, monthOf } from '../../src/server/services/cfo-service.js';
 import { resolveCurrentMember } from '../../src/server/lib/member-identity.js';
 import { MerchantMemory } from '../../src/server/categoriser/memory.js';
 import { ReviewService } from '../../src/server/services/review-service.js';
@@ -62,8 +62,8 @@ describe('household query isolation', () => {
     db.prepare(
       "INSERT INTO envelopes (id, household_id, name, owner, created_at) VALUES ('env-2', 'hh-2', 'Hidden', 'shared', ?)"
     ).run(now);
-    // Same month the RTA test asks for. A fixed month here made that test fail once the month rolled over.
-    const month = new Date(now).toISOString().slice(0, 7);
+    // The budget is for the month in Singapore, whatever month that is when this runs.
+    const month = monthOf(now);
     db.prepare(
       "INSERT INTO budget_allocations (id, household_id, envelope_id, month, allocated_cents, created_at) VALUES ('ba-1', 'hh-1', 'env-1', ?, 10000, ?)"
     ).run(month, now);
@@ -85,13 +85,15 @@ describe('household query isolation', () => {
     });
   });
 
-  it('budget RTA does not include the other household paycheque', () => {
+  it('the budget does not show or change the other household lines', () => {
+    db.prepare(`UPDATE envelopes SET budget = '{"kind":"everyday","categories":[],"since":"2026-01","position":0}'`).run();
     const budget = new BudgetService(db);
-    const month = new Date().toISOString().slice(0, 7);
-    const rta1 = budget.getReadyToAssign(month);
-    const rta2 = runWithHousehold('hh-2', () => budget.getReadyToAssign(month));
-    expect(rta1).toBe(600_000 - 10_000);
-    expect(rta2).toBe(9_999_999 - 888_888);
+    expect(budget.state().lines).toMatchObject([{ name: 'Groceries', plannedCents: 10_000 }]);
+    runWithHousehold('hh-2', () => {
+      expect(budget.state().lines).toMatchObject([{ name: 'Hidden', plannedCents: 888_888 }]);
+      expect(() => budget.setAmount('env-1', 1)).toThrow('not in the budget');
+      expect(() => budget.propose('helper', 'x', [{ id: 'env-1', monthlyCents: 1 }])).toThrow('not in the budget');
+    });
   });
 
   it('the CFO snapshot does not list the other couple accounts or pay', () => {

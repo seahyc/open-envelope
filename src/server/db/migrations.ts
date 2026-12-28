@@ -1229,6 +1229,23 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    // A budget line is an envelope that says which categories it covers. Null: an envelope with no plan.
+    version: 32,
+    name: 'budget_lines',
+    up: `
+      CREATE TABLE IF NOT EXISTS budget_proposals (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL,
+        proposed_by TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        changes TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('open', 'accepted', 'dismissed', 'replaced')),
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER
+      );
+    `,
+  },
 ];
 
 export function runMigrations(
@@ -1382,6 +1399,11 @@ export function runMigrations(
               db.exec("ALTER TABLE statement_periods ADD COLUMN status TEXT NOT NULL DEFAULT 'balanced'");
             }
           }
+        } else if (migration.version === 32) {
+          if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'envelopes'").get()) {
+            db.exec('ALTER TABLE envelopes ADD COLUMN budget TEXT');
+          }
+          db.exec(migration.up);
         } else {
           db.exec(migration.up);
         }

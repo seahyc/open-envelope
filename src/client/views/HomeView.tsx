@@ -4,6 +4,7 @@ import { LevelClimb } from '../components/LevelClimb';
 import { MonthChart } from '../components/MonthChart';
 import { formatDollars, formatListDate, formatSignedSgd } from '../format';
 import type { CfoSnapshot } from '../../server/services/cfo-service';
+import type { BudgetState } from '../../server/services/budget-service';
 import type { ActivityRow } from '../../server/services/sorting-service';
 
 const LATEST = 4;
@@ -22,10 +23,12 @@ export interface HomeViewProps {
   onEnterBalances: () => void;
   onAdd: () => void;
   onActivity: () => void;
+  onBudget: () => void;
 }
 
-export function HomeView({ onEnterBalances, onAdd, onActivity }: HomeViewProps) {
+export function HomeView({ onEnterBalances, onAdd, onActivity, onBudget }: HomeViewProps) {
   const [cfo, setCfo] = useState<CfoSnapshot | null>(null);
+  const [budget, setBudget] = useState<BudgetState | null>(null);
   const [latest, setLatest] = useState<ActivityRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [slow, setSlow] = useState(false);
@@ -34,12 +37,14 @@ export function HomeView({ onEnterBalances, onAdd, onActivity }: HomeViewProps) 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [snapshot, activity] = await Promise.all([
+      const [snapshot, activity, plan] = await Promise.all([
         api<CfoSnapshot>('/api/cfo'),
         api<{ rows: ActivityRow[] }>('/api/cfo/activity').catch(() => ({ rows: [] })),
+        api<BudgetState>('/api/budget').catch(() => null),
       ]);
       setCfo(snapshot);
       setLatest(activity.rows);
+      setBudget(plan);
     } catch (err) {
       if (err instanceof ApiClientError && err.kind === 'session') return;
       setError(err instanceof Error ? err.message : 'Could not load your money.');
@@ -84,6 +89,7 @@ export function HomeView({ onEnterBalances, onAdd, onActivity }: HomeViewProps) 
       </section>
 
       <Facts cfo={cfo} />
+      {budget && !budget.waiting ? <BudgetCard budget={budget} onBudget={onBudget} /> : null}
 
       {shown.length > 0 ? (
         <section data-testid="home-latest">
@@ -108,6 +114,18 @@ export function HomeView({ onEnterBalances, onAdd, onActivity }: HomeViewProps) 
       <MonthChart flow={cfo.flow} />
       {places.length === 0 ? <p className="home-muted">Add a statement to see where your money goes.</p> : null}
     </div>
+  );
+}
+
+function BudgetCard({ budget: { started, safe, partial, move, proposals }, onBudget }: { budget: BudgetState; onBudget: () => void }) {
+  return (
+    <section data-testid="home-budget">
+      <h2>{started ? 'Safe to spend' : 'Budget'}</h2>
+      {started ? <div className="cfo-fact-value">{safe.cents === null ? 'Not known yet' : `${safe.cents > 0 ? 'Up to ' : ''}${formatDollars(safe.cents)}`}</div> : null}
+      <p className="home-muted">{started ? partial.note : 'A starting budget is ready, worked out from your own history.'}</p>
+      {move ? <p>{move.title}?</p> : null}
+      <button type="button" className="link-btn" onClick={onBudget}>{!started ? 'Look at it' : proposals.length > 0 ? 'See the budget and a suggestion' : 'See the budget'}</button>
+    </section>
   );
 }
 

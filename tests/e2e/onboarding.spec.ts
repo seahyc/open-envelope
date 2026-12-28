@@ -40,6 +40,6 @@ test.describe('Onboarding Flow', () => {
     await page.getByRole('button', { name: /^Activity/ }).click();
     await expect(page.locator('body')).toContainText(/Grocery Store|Salary|transaction/i);
     await page.goto('/budget');
-    await expect(page.locator('body')).toContainText(/envelope|ready|assign/i);
+    await expect(page.locator('body')).toContainText(/full months of statements/i);
   });
 });
