@@ -304,6 +304,19 @@ services:
       - AUTH_HEADER_NAME=X-Auth-User
 ```
 
+### Releasing to a server with a pinned image
+
+`ssh SERVER 'bash -s' -- FULL_SHA < scripts/release-on-server.sh` builds that commit on the server, copies the database to `/data/release-<time>-<sha7>.db`, switches the image and waits until the app is healthy. It then deletes the copies made for earlier releases, so one copy remains, for undoing the live release. If the app does not start or become healthy, it deletes nothing and prints how to undo.
+
+It expects a checkout in `~/openenvelope` (or `OE_DIR`) with this in `docker-compose.override.yml`; the service and the container have the same name, and there is one `image: openenvelope:` line, indented with spaces:
+
+```yaml
+services:
+  openenvelope:
+    container_name: openenvelope
+    image: openenvelope:abcdef0
+```
+
 ### Free Hosting Option: Oracle Cloud + Cloudflare
 
 Deploy on Oracle Cloud Always Free tier (ARM-based VM):
