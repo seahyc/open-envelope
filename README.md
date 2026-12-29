@@ -744,8 +744,8 @@ OE_CONTAINER=openenvelope
 OE_DB=/data/openenvelope.db
 OE_DOCS=/data/documents
 OE_BACKUP_DIR=~/.local/state/openenvelope-backups
-OE_RECIPIENT_FILE=~/.ssh/id_ed25519.pub   # age or ssh-ed25519 public key; private key stays on the backup machine
-OE_IDENTITY_FILE=~/.ssh/id_ed25519        # used only by restore-test
+OE_RECIPIENT_FILE=~/.config/openenvelope/backup.recipients   # public keys, one per line; any one of them opens a backup
+OE_IDENTITY_FILE=             # empty: the private key is kept off this machine (recommended)
 OE_KEEP_DAILY=14
 OE_KEEP_WEEKLY=8
 OE_NOTIFY_SSH=mac-host        # optional: ssh name where `kaypoh post` can alert; empty disables
@@ -758,6 +758,10 @@ Commands:
 - `restore-test [--live] [--require-live-match]`: decrypt the newest daily archive into a
   scratch directory, check `PRAGMA integrity_check`, compare table row counts, schema
   version and document file count with the manifest, then delete the scratch copy.
+  Without `OE_IDENTITY_FILE` it checks the newest archive's checksum, then restores one extra
+  backup that a one-time key can also open. That covers everything except the kept key itself, so
+  run `restore-test --identity-stdin` with the real key on standard input every few months; the
+  watchdog asks for it after `OE_MAX_KEY_TEST_AGE_DAYS` (100).
 - `watchdog`: fail and alert when the newest daily backup is older than
   `OE_MAX_BACKUP_AGE_HOURS`, the newest weekly copy is older than `OE_MAX_WEEKLY_AGE_DAYS`,
   the last backup failed after the last success, or no restore test succeeded in

@@ -16,3 +16,4 @@ playwright-report/
 age-key.txt
 *.age
 .worktrees/
+/.worktrees/

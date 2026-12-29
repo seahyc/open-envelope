@@ -172,6 +172,53 @@ if (hasTools) {
       }
     });
 
+    it('works without the private key here, and still proves the kept key when it is lent', () => {
+      const f = makeFixture();
+      try {
+        const kept = readFileSync(join(f.root, 'id'), 'utf-8');
+        const second = join(f.root, 'id2');
+        execFileSync('age-keygen', ['-o', second], { stdio: 'ignore' });
+        const pub2 = execFileSync('age-keygen', ['-y', second], { encoding: 'utf-8' });
+        writeFileSync(join(f.root, 'id.pub'), readFileSync(join(f.root, 'id.pub'), 'utf-8') + pub2);
+        rmSync(join(f.root, 'id'));
+        writeFileSync(f.config, readFileSync(f.config, 'utf-8').replace(/OE_IDENTITY_FILE=.*/, 'OE_IDENTITY_FILE='));
+        const run = (args: string[], input?: string) => spawnSync('python3', [script, '--config', f.config, ...args], {
+          encoding: 'utf-8', input, env: { ...process.env, PATH: `${join(f.root, 'bin')}:${process.env.PATH}` },
+        });
+        expect(run(['backup']).status).toBe(0);
+        const dailyDir = join(f.root, 'backups/daily');
+        const archive = join(dailyDir, readdirSync(dailyDir)[0]!);
+
+        const monthly = run(['restore-test']);
+        expect(monthly.status, monthly.stderr).toBe(0);
+        expect(monthly.stdout).toContain('one-time key; the kept key was not used');
+        expect(readdirSync(join(f.root, 'scratch'))).toEqual([]);
+        expect(readdirSync(dailyDir)).toHaveLength(1);
+        const due = run(['watchdog']);
+        expect(due.status).toBe(1);
+        expect(due.stderr).toContain('never opened a backup');
+
+        for (const key of [kept, readFileSync(second, 'utf-8')]) {
+          const real = run(['restore-test', '--identity-stdin'], key);
+          expect(real.status, real.stderr).toBe(0);
+          expect(real.stdout).toContain('8 rows');
+        }
+        expect(run(['watchdog']).status).toBe(0);
+        const wrong = run(['restore-test', '--identity-stdin'], execFileSync('age-keygen', [], { encoding: 'utf-8', stdio: 'pipe' }));
+        expect(wrong.status).toBe(1);
+        expect(wrong.stderr).toContain('decrypt failed');
+
+        const raw = readFileSync(archive);
+        raw[raw.length - 5] = raw[raw.length - 5]! ^ 1;
+        writeFileSync(archive, raw);
+        const damaged = run(['restore-test']);
+        expect(damaged.status).toBe(1);
+        expect(damaged.stderr).toContain('has changed since it was made');
+      } finally {
+        f.cleanup();
+      }
+    });
+
     it('fails a tampered archive and still deletes the scratch copy', () => {
       const f = makeFixture();
       try {
