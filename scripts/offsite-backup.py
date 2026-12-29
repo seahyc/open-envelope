@@ -12,21 +12,29 @@ Configuration lives in ~/.config/openenvelope/backup.env (KEY=VALUE lines):
   OE_CONTAINER           container name (default openenvelope)
   OE_DB, OE_DOCS         database and documents paths inside the container
   OE_BACKUP_DIR          where daily/ and weekly/ archives and status.json live
-  OE_RECIPIENT_FILE      public key file (age or ssh-ed25519) to encrypt to
-  OE_IDENTITY_FILE       private key file used by restore-test
+  OE_RECIPIENT_FILE      public keys (age or ssh-ed25519) to encrypt to, one per line; any one opens a backup
+  OE_IDENTITY_FILE       private key file used by restore-test; leave it empty when the private key is
+                         kept elsewhere (see restore-test)
   OE_KEEP_DAILY          14
   OE_KEEP_WEEKLY         8
   OE_MAX_BACKUP_AGE_HOURS 26
   OE_MAX_RESTORE_TEST_AGE_DAYS 35
   OE_MAX_WEEKLY_AGE_DAYS 9
+  OE_MAX_KEY_TEST_AGE_DAYS 100   only without OE_IDENTITY_FILE: how old the last test with the real key may be
   OE_NOTIFY_SSH          ssh name of the machine that runs kaypoh; empty disables
   OE_SCRATCH_DIR         directory for restore-test scratch copies (default /dev/shm if writable)
 
-Commands: backup, restore-test [--live] [--require-live-match], watchdog, status.
+Commands: backup, restore-test [--live] [--require-live-match] [--identity-stdin], watchdog, status.
+
+restore-test opens the newest backup with OE_IDENTITY_FILE. Without that file it can't, and says so: it
+checks the newest backup's checksum, then takes one extra backup that a one-time key can also open,
+restores that and deletes it. That proves the whole path except that the kept key still opens the files,
+so now and then run `restore-test --identity-stdin` with the real key on standard input.
 Only row counts, table names, checksums, sizes and timestamps are ever printed.
 """
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import shlex
@@ -55,6 +63,7 @@ DEFAULTS = {
     'OE_MAX_BACKUP_AGE_HOURS': '26',
     'OE_MAX_RESTORE_TEST_AGE_DAYS': '35',
     'OE_MAX_WEEKLY_AGE_DAYS': '9',
+    'OE_MAX_KEY_TEST_AGE_DAYS': '100',
     'OE_NOTIFY_SSH': '',
     'OE_SCRATCH_DIR': '',
 }
@@ -62,7 +71,7 @@ DEFAULTS = {
 REMOTE_BACKUP = r'''
 import hashlib, json, os, shutil, sqlite3, subprocess, sys, tarfile, tempfile, time
 
-db_path, docs_path, recipient = sys.argv[1], sys.argv[2], sys.argv[3]
+db_path, docs_path, recipients = sys.argv[1], sys.argv[2], sys.argv[3:]
 work = tempfile.mkdtemp(prefix='oe-offsite-')
 try:
     snap = os.path.join(work, 'openenvelope.db')
@@ -114,7 +123,7 @@ try:
     manifest_path = os.path.join(work, 'manifest.json')
     with open(manifest_path, 'w') as f:
         json.dump(manifest, f, indent=2, sort_keys=True)
-    age = subprocess.Popen(['age', '-r', recipient], stdin=subprocess.PIPE, stdout=sys.stdout.buffer)
+    age = subprocess.Popen(['age'] + [a for r in recipients for a in ('-r', r)], stdin=subprocess.PIPE, stdout=sys.stdout.buffer)
     try:
         with tarfile.open(fileobj=age.stdin, mode='w|gz') as tar:
             tar.add(manifest_path, arcname='manifest.json')
@@ -175,6 +184,7 @@ def load_config(path):
     config['OE_MAX_BACKUP_AGE_HOURS'] = float(config['OE_MAX_BACKUP_AGE_HOURS'])
     config['OE_MAX_RESTORE_TEST_AGE_DAYS'] = float(config['OE_MAX_RESTORE_TEST_AGE_DAYS'])
     config['OE_MAX_WEEKLY_AGE_DAYS'] = float(config['OE_MAX_WEEKLY_AGE_DAYS'])
+    config['OE_MAX_KEY_TEST_AGE_DAYS'] = float(config['OE_MAX_KEY_TEST_AGE_DAYS'])
     return config
 
 
@@ -262,7 +272,7 @@ def prune(files, keep):
             pass
 
 
-def read_recipient(config):
+def read_recipients(config):
     try:
         with open(config['OE_RECIPIENT_FILE']) as f:
             lines = [line.strip() for line in f if line.strip() and not line.startswith('#')]
@@ -270,10 +280,36 @@ def read_recipient(config):
         raise Failure(f'cannot read recipient file: {error}')
     if not lines:
         raise Failure('recipient file is empty')
-    recipient = lines[0]
-    if not (recipient.startswith('age1') or recipient.startswith('ssh-')):
-        raise Failure('recipient file does not start with an age1 or ssh- key')
-    return recipient
+    if not all(line.startswith(('age1', 'ssh-')) for line in lines):
+        raise Failure('recipient file has a line that does not start with an age1 or ssh- key')
+    return lines
+
+
+def fetch_backup(config, path, recipients):
+    """Take a snapshot on the server and save it, encrypted to the recipients, at path. Returns its size."""
+    with open(path, 'wb') as out:
+        result = subprocess.run(
+            remote_command(config, config['OE_DB'], config['OE_DOCS'], *recipients),
+            input=REMOTE_BACKUP, stdout=out, stderr=subprocess.PIPE, text=True, timeout=900)
+    if result.returncode != 0:
+        detail = (result.stderr or '').strip().splitlines()
+        raise Failure(detail[-1] if detail else f'remote backup exited {result.returncode}')
+    size = os.path.getsize(path)
+    if size < 256:
+        raise Failure(f'encrypted backup too small ({size} bytes)')
+    with open(path, 'rb') as f:
+        if not f.read(22).startswith(b'age-encryption.org/'):
+            raise Failure('output is not age ciphertext')
+    os.chmod(path, 0o600)
+    return size
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def remote_command(config, *args):
@@ -323,25 +359,12 @@ def cmd_backup(config):
     target = os.path.join(daily, name)
     part = target + '.part'
     try:
-        recipient = read_recipient(config)
+        recipients = read_recipients(config)
         log(config, f'backup start -> {name}')
         if os.path.exists(part):
             os.unlink(part)
-        with open(part, 'wb') as out:
-            result = subprocess.run(
-                remote_command(config, config['OE_DB'], config['OE_DOCS'], recipient),
-                input=REMOTE_BACKUP, stdout=out, stderr=subprocess.PIPE, text=True, timeout=900)
-        if result.returncode != 0:
-            detail = (result.stderr or '').strip().splitlines()
-            raise Failure(detail[-1] if detail else f'remote backup exited {result.returncode}')
-        size = os.path.getsize(part)
-        if size < 256:
-            raise Failure(f'encrypted backup too small ({size} bytes)')
-        with open(part, 'rb') as f:
-            magic = f.read(22)
-        if not magic.startswith(b'age-encryption.org/'):
-            raise Failure('output is not age ciphertext')
-        os.chmod(part, 0o600)
+        size = fetch_backup(config, part, recipients)
+        digest = sha256_file(part)
         os.replace(part, target)
     except (Failure, OSError, subprocess.SubprocessError) as error:
         try:
@@ -367,7 +390,7 @@ def cmd_backup(config):
     prune(archives(weekly), config['OE_KEEP_WEEKLY'])
 
     status['lastBackup'] = {'at': iso(ts), 'epoch': ts, 'file': name, 'bytes': size}
-    status['lastBackupSuccess'] = {'at': iso(ts), 'epoch': ts, 'file': name, 'bytes': size}
+    status['lastBackupSuccess'] = {'at': iso(ts), 'epoch': ts, 'file': name, 'bytes': size, 'sha256': digest}
     status.get('alerts', {}).pop('openenvelope-backup-failed', None)
     status.get('alerts', {}).pop('openenvelope-backup-missed', None)
     save_status(config, status)
@@ -417,7 +440,7 @@ def live_counts(config):
     return json.loads(result.stdout)
 
 
-def cmd_restore_test(config, archive, compare_live, require_live_match):
+def cmd_restore_test(config, archive, compare_live, require_live_match, identity=None):
     status = load_status(config)
     if archive:
         chosen = os.path.expanduser(archive)
@@ -431,7 +454,8 @@ def cmd_restore_test(config, archive, compare_live, require_live_match):
         save_status(config, status)
         print(f'restore-test: FAILED: {message}', file=sys.stderr)
         return 1
-    if not os.path.isfile(config['OE_IDENTITY_FILE']):
+    one_time = identity is None and not config['OE_IDENTITY_FILE']
+    if identity is None and not one_time and not os.path.isfile(config['OE_IDENTITY_FILE']):
         message = 'identity file not found'
         record_failure(config, status, 'RestoreTest', message)
         notify(config, status, 'openenvelope-restore-test-failed', 'Open Envelope restore test failed', message)
@@ -440,10 +464,22 @@ def cmd_restore_test(config, archive, compare_live, require_live_match):
         return 1
     work = tempfile.mkdtemp(prefix='oe-restore-', dir=scratch_root(config))
     try:
+        source = chosen
+        if one_time:
+            recorded = status.get('lastBackupSuccess') or {}
+            if recorded.get('file') == os.path.basename(chosen) and recorded.get('sha256') not in (None, sha256_file(chosen)):
+                raise Failure('the newest backup has changed since it was made')
+            made = subprocess.run(['age-keygen'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+            identity = made.stdout
+            public = [line.split()[-1] for line in identity.splitlines() if line.startswith('# public key:')]
+            if made.returncode != 0 or not public:
+                raise Failure('could not make a one-time key')
+            source = os.path.join(work, 'extra.age')
+            fetch_backup(config, source, read_recipients(config) + public)
         tar_path = os.path.join(work, 'archive.tar.gz')
         with open(tar_path, 'wb') as out:
-            result = subprocess.run(['age', '-d', '-i', config['OE_IDENTITY_FILE'], chosen],
-                                    stdout=out, stderr=subprocess.PIPE, text=True, timeout=300)
+            result = subprocess.run(['age', '-d', '-i', '-' if identity else config['OE_IDENTITY_FILE'], source],
+                                    input=identity, stdout=out, stderr=subprocess.PIPE, text=True, timeout=300)
         if result.returncode != 0:
             raise Failure('decrypt failed: ' + (result.stderr.strip().splitlines()[-1] if result.stderr.strip() else 'unknown'))
         manifest = None
@@ -498,12 +534,17 @@ def cmd_restore_test(config, archive, compare_live, require_live_match):
             'archive': os.path.basename(chosen), 'tables': len(counts),
             'rows': total_rows, 'documents': doc_members,
         }
+        if one_time:
+            status['lastRestoreTest']['oneTimeKey'] = True
+        elif identity:
+            status['lastKeyTest'] = dict(status['lastRestoreTest'])
         status['alerts'] = {k: v for k, v in status.get('alerts', {}).items()
                             if k not in ('openenvelope-restore-test-failed', 'openenvelope-restore-test-missed')}
         save_status(config, status)
         log(config, f'restore-test ok {os.path.basename(chosen)} tables={len(counts)} rows={total_rows} docs={doc_members}{live_note}')
         print(f'restore-test: ok {os.path.basename(chosen)}: {len(counts)} tables, {total_rows} rows, '
-              f'{doc_members} document files{live_note}')
+              f'{doc_members} document files{live_note}'
+              + (' (opened an extra copy with a one-time key; the kept key was not used)' if one_time else ''))
         return 0
     except (Failure, OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         message = str(error).splitlines()[0] if str(error) else error.__class__.__name__
@@ -554,6 +595,14 @@ def cmd_watchdog(config):
             issues.append(('openenvelope-restore-test-missed', 'Open Envelope restore test is due',
                            f'Last successful restore test was {age_days:.0f} days ago'))
 
+    if not config['OE_IDENTITY_FILE']:
+        tested = (status.get('lastKeyTest') or {}).get('epoch')
+        age_days = (now - tested) / 86400 if tested else None
+        if age_days is None or age_days > config['OE_MAX_KEY_TEST_AGE_DAYS']:
+            issues.append(('openenvelope-key-test-due', 'Open Envelope backup key needs a test',
+                           'The kept key has never opened a backup' if age_days is None
+                           else f'The kept key last opened a backup {age_days:.0f} days ago'))
+
     alerts = status.setdefault('alerts', {})
     for key, title, message in issues:
         notify(config, status, key, title, message)
@@ -582,6 +631,7 @@ def cmd_status(config):
         'lastBackupFailure': status.get('lastBackupFailure'),
         'lastRestoreTest': status.get('lastRestoreTest'),
         'lastRestoreTestFailure': status.get('lastRestoreTestFailure'),
+        'lastKeyTest': status.get('lastKeyTest'),
         'alerts': status.get('alerts', {}),
     }
     print(json.dumps(summary, indent=2, sort_keys=True))
@@ -597,6 +647,8 @@ def main():
     restore.add_argument('--archive', help='check a particular archive instead of the newest daily')
     restore.add_argument('--live', action='store_true', help='also fetch live row counts and compare')
     restore.add_argument('--require-live-match', action='store_true', help='fail unless live row counts match')
+    restore.add_argument('--identity-stdin', action='store_true',
+                         help='read the private key from standard input; it is never written to disk')
     sub.add_parser('watchdog', help='fail and alert when a backup or restore test is missed or failed')
     sub.add_parser('status', help='print backup status and counts only')
     args = parser.parse_args()
@@ -605,7 +657,10 @@ def main():
         if args.verb == 'backup':
             return cmd_backup(config)
         if args.verb == 'restore-test':
-            return cmd_restore_test(config, args.archive, args.live, args.require_live_match)
+            identity = sys.stdin.read() if args.identity_stdin else None
+            if args.identity_stdin and 'AGE-SECRET-KEY-' not in identity:
+                raise Failure('no age private key on standard input')
+            return cmd_restore_test(config, args.archive, args.live, args.require_live_match, identity)
         if args.verb == 'watchdog':
             return cmd_watchdog(config)
         return cmd_status(config)
