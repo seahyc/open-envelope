@@ -47,11 +47,12 @@ import { DEFAULT_TZ_OFFSET_MIN } from '../phone/phone-service.js';
  * - `events`: the change feed (arrivals, departures, sampled points, answered questions, logged
  *   training) for a durable log such as Switchboard. Carries coordinates, so it implies `location`.
  * - `fitness`: training sets, workouts, body metrics, the athlete profile and plan
- *   (fitness-service.ts). `fitness-write` also writes them. The only scope that writes.
+ *   (fitness-service.ts). `fitness-write` also writes them.
+ * - `weigh-in`: may only add a body weight from the home scale. Reads nothing back, not even that weight.
  */
 
 export const AGENT_SCOPES = [
-  'presence', 'location', 'finance', 'shared-finance', 'budget', 'events', 'training', 'fitness', 'fitness-write',
+  'presence', 'location', 'finance', 'shared-finance', 'budget', 'events', 'training', 'fitness', 'fitness-write', 'weigh-in',
 ] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 
@@ -59,6 +60,16 @@ const budgetProposal = z.object({
   reason: z.string().trim().min(1).max(300),
   changes: z.array(z.object({ id: z.string().max(64), monthlyCents: z.number().int().min(0).max(1e9) })).min(1).max(20),
 });
+const weighInBody = z.object({
+  kg: z.number().min(20).max(300),
+  at: z.number().int(),
+  /** The person said it was them. */
+  mine: z.boolean().optional(),
+});
+/** A scale says no name. Without the person's word, only a weight this close to their last recent one is theirs. */
+const WEIGH_IN_MARGIN_KG = 3;
+const WEIGH_IN_RECENT_MS = 60 * 86_400_000;
+const WEIGH_IN_LATE_MS = 86_400_000;
 const AGENT_NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const TOKEN_PREFIX = 'oer';
 const AUTH_FAILURE_MAX = 20;
@@ -276,6 +287,28 @@ export class AgentReadService {
     return acceptPlan(this.db, agent, id, agent.name, this.now(), DEFAULT_TZ_OFFSET_MIN) === 'accepted'
       ? { status: 200, body: { accepted: true } }
       : { status: 409, body: { error: 'stale' } };
+  }
+
+  /** A reading from the home scale. One that may be someone else's is not kept: the caller asks and sends it again. */
+  weighIn(agent: ReadAgent, body: unknown): ReadResult {
+    if (!agent.scopes.has('weigh-in')) return { status: 403, body: { error: 'scope' } };
+    const reading = weighInBody.safeParse(body);
+    const now = this.now();
+    if (!reading.success || reading.data.at > now + 60_000 || reading.data.at < now - WEIGH_IN_LATE_MS) {
+      return { status: 400, body: { error: 'kg, at (within the last day) and optionally mine' } };
+    }
+    const { kg, at, mine } = reading.data;
+    if (!mine) {
+      const last = this.db.prepare(`
+        SELECT value FROM fitness_body_metrics
+        WHERE member_id = ? AND metric = 'weight' AND unit = 'kg' AND measured_at BETWEEN ? AND ?
+        ORDER BY measured_at DESC LIMIT 1
+      `).get(agent.memberId, at - WEIGH_IN_RECENT_MS, at) as { value: number } | undefined;
+      if (!last || Math.abs(last.value - kg) > WEIGH_IN_MARGIN_KG) return { status: 200, body: { saved: false, reason: 'whose' } };
+    }
+    const sample = { key: String(at), kind: 'body_mass', value: kg, unit: 'kg', start: at, source: 'home-scale' };
+    new ObservationService(this.db, this.now).ingest(agent, [sample]);
+    return { status: 200, body: { saved: true } };
   }
 
   /** The same changes the person can make on their phone or watch, when they ask the assistant to. */

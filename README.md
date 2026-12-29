@@ -449,7 +449,7 @@ curl -sS https://open-envelope.example.com/api/ingest/phone/agent/prompts \
 
 ### Read-only access for assistants
 
-Bots (or any script) can read through `/api/agent/*` with their own token, without the web login. Every route reads, except the fitness writes, which need the `fitness-write` scope.
+Bots (or any script) can read through `/api/agent/*` with their own token, without the web login. Every route reads, except the fitness writes, which need the `fitness-write` scope (or `weigh-in`, for the home scale only).
 
 Mint a token, give the first line to the bot (a 0600 file it alone reads), and append the second to `AGENT_READ_TOKENS` in `.env` (comma-separated). The server keeps only a sha256 of each token.
 
@@ -484,6 +484,7 @@ The optional last field lists the phone agents (names in `PHONE_AGENTS`) whose a
 | `fitness-write` | `PUT /api/agent/fitness/exercises/load` | `{exercise, load}` with `added` (the default) or `assistance`: what the weight of an exercise in the library means. An import never changes it |
 | `fitness-write` | `POST /api/agent/fitness/workouts` | `{"workouts": [{activity, startedAt, endedAt?, gym?, energyKcal?, distanceM?, avgHr?, sourceRef?}]}` |
 | `fitness-write` | `POST /api/agent/fitness/body` | `{"metrics": [{metric, value, unit, measuredAt, sourceRef?}]}` |
+| `weigh-in` | `POST /api/agent/fitness/weigh-in` | `{kg, at, mine?}` from the home scale, for Home Assistant. A scale does not say who stood on it, so a weight more than 3 kg from the last one (or with none in 60 days) is not kept and answers `{saved: false, reason: "whose"}`. Ask the person, then send it again with `mine: true`. The scope reads nothing |
 | `fitness-write` | `PUT /api/agent/fitness/profile` | `{"fields": {goal, training_age, injuries, …}}`; `null` removes a key |
 | `fitness-write` | `PUT /api/agent/fitness/gyms` / `PUT /api/agent/fitness/plan` | A gym's calibration for an exercise (`factor`, `incrementKg`); planned session dates (replaces `from`..`to`) |
 
