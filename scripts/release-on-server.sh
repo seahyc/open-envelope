@@ -37,10 +37,13 @@ chmod 600 "/data/$1"
 COPY
 echo "Database copied to /data/$copy."
 
-sed -i -E "s|^( +image: openenvelope:).*|\1$tag|" "$override"
-docker compose up -d "$name" </dev/null
-
 undo="To undo: put 'image: openenvelope:$before' back in $PWD/$override and run 'docker compose up -d $name'. If the old version cannot read the database, stop the app and restore /data/$copy first; that loses what was saved since."
+sed -i -E "s|^( +image: openenvelope:).*|\1$tag|" "$override"
+docker compose up -d "$name" </dev/null || {
+  echo "Docker could not start openenvelope:$tag, and $override already names it. No copy was deleted. $undo" >&2
+  exit 1
+}
+
 for ((waited = 0; ; waited += 3)); do
   state=$(docker inspect -f '{{.Config.Image}} {{.State.Health.Status}}' "$name" 2>/dev/null || true)
   [[ $state == "openenvelope:$tag healthy" ]] && break
@@ -53,7 +56,8 @@ done
 
 docker exec -i "$name" sh -s -- "$copy" <<'CLEAN'
 set -eu
-for file in /data/release-[0-9]*T[0-9]*Z-???????.db; do
+# Exactly the names made above: 8 digits, T, 6 digits, Z, 7 hexadecimal characters.
+for file in /data/release-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].db; do
   [ -f "$file" ] && [ "$file" != "/data/$1" ] || continue
   rm -f -- "$file" "$file-wal" "$file-shm"
   echo "Deleted the copy for an earlier release: $file"
