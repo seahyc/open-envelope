@@ -304,6 +304,10 @@ services:
       - AUTH_HEADER_NAME=X-Auth-User
 ```
 
+### Releasing to a server with a pinned image
+
+`ssh SERVER 'bash -s' -- FULL_SHA < scripts/release-on-server.sh` builds that commit on the server, copies the database to `/data/release-<time>-<sha7>.db`, switches the image and waits until the app is healthy. It then deletes the copies made for earlier releases, so one copy remains, for undoing the live release. If the app does not become healthy, it deletes nothing and prints how to undo.
+
 ### Free Hosting Option: Oracle Cloud + Cloudflare
 
 Deploy on Oracle Cloud Always Free tier (ARM-based VM):
