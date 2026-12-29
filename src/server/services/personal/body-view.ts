@@ -63,17 +63,33 @@ export function drawing(db: Database.Database, memberId: string): (exercise: str
   };
 }
 
-/** `growth` in the profile, written by the coach: `{asOf: "YYYY-MM-DD", muscles: {pectorals: "stuck", …}}`. */
-function verdicts(db: Database.Database, memberId: string, today: string): { asOf: string; muscles: Map<string, Verdict> } | null {
+type Said = Map<string, Verdict>;
+const saidOf = (muscles: unknown): Said =>
+  new Map(Object.entries((muscles ?? {}) as Record<string, Verdict>).filter(([, verdict]) => VERDICTS.includes(verdict)));
+
+/**
+ * `growth` in the profile, written by the coach:
+ * `{asOf: "YYYY-MM-DD", muscles: {pectorals: "stuck", …}, earlier: [{weeksAgo: 8, muscles: {…}}, …]}`.
+ */
+function verdicts(db: Database.Database, memberId: string, today: string) {
   const row = db.prepare("SELECT value_json FROM fitness_profile WHERE member_id = ? AND key = 'growth'").get(memberId) as { value_json: string } | undefined;
   try {
-    const { asOf, muscles } = JSON.parse(row?.value_json ?? 'null') as { asOf: string; muscles: Record<string, Verdict> };
+    const { asOf, muscles, earlier } = JSON.parse(row?.value_json ?? 'null') as { asOf: string; muscles: unknown; earlier?: Array<{ weeksAgo: number; muscles: unknown }> };
     const age = daysBetween(asOf, today);
     if (!(age >= 0 && age <= VERDICT_DAYS)) return null;
-    return { asOf, muscles: new Map(Object.entries(muscles).filter(([, verdict]) => VERDICTS.includes(verdict))) };
+    return { asOf, muscles: saidOf(muscles), earlier: (earlier ?? []).map((e) => ({ weeksAgo: Number(e.weeksAgo), muscles: saidOf(e.muscles) })) };
   } catch {
     return null;
   }
+}
+
+const musclesIn = (group: BodyGroup): string[] => Object.keys(GROUP_OF).filter((muscle) => GROUP_OF[muscle] === group);
+
+/** What most of a part's muscles are doing. Null: not known. */
+function verdictOf(group: BodyGroup, said: Said): Verdict | null {
+  const all = musclesIn(group).map((muscle) => said.get(muscle));
+  const count = (verdict: Verdict) => all.filter((v) => v === verdict).length;
+  return VERDICTS.reduce<Verdict | null>((best, v) => (count(v) > (best ? count(best) : 0) ? v : best), null);
 }
 
 export function bodyView(db: Database.Database, memberId: string, today: string) {
@@ -98,19 +114,25 @@ export function bodyView(db: Database.Database, memberId: string, today: string)
     groups: BODY_GROUPS.map((group) => {
       const byDay = trained.get(group) ?? new Map<string, number>();
       const last = [...byDay].find(([day]) => day < today);
-      const muscles = Object.keys(GROUP_OF).filter((muscle) => GROUP_OF[muscle] === group && said?.muscles.has(muscle))
-        .map((muscle) => ({ muscle, verdict: said!.muscles.get(muscle)! }));
-      const count = (verdict: Verdict) => muscles.filter((m) => m.verdict === verdict).length;
-      const verdict = VERDICTS.reduce<Verdict | null>((best, v) => (count(v) > (best ? count(best) : 0) ? v : best), null);
       return {
         group,
         setsToday: byDay.get(today) ?? 0,
         last: last ? { date: last[0], sets: last[1] } : null,
         recovering: last !== undefined && daysBetween(last[0], today) <= RECOVERING_DAYS,
-        /** Null: not known. */
-        verdict,
-        muscles,
+        verdict: said ? verdictOf(group, said.muscles) : null,
+        muscles: musclesIn(group).flatMap((muscle) => {
+          const verdict = said?.muscles.get(muscle);
+          return verdict ? [{ muscle, verdict }] : [];
+        }),
       };
     }),
+    /** The same verdicts some weeks ago, oldest first. A part that was not known then is left out. */
+    earlier: (said?.earlier ?? []).sort((a, b) => b.weeksAgo - a.weeksAgo).map(({ weeksAgo, muscles }) => ({
+      weeksAgo,
+      verdicts: Object.fromEntries(BODY_GROUPS.flatMap((group) => {
+        const verdict = verdictOf(group, muscles);
+        return verdict ? [[group, verdict]] : [];
+      })),
+    })),
   };
 }

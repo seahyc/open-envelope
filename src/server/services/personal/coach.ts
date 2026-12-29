@@ -511,6 +511,8 @@ export function coachView(
   return {
     status,
     draftId: status === 'draft' ? draft!.id : null,
+    /** The week shown is an easy one: half the sets, same weights. */
+    easyWeek,
     session: session ?? null,
     /** Optional, on any day: it changes neither `session` nor `trained`. */
     daily: daily ? { ...daily, exercises: daily.exercises.map((e) => ({ ...shown(e, assisted, draw), logged: [] })), done: Boolean(stretched) } : null,

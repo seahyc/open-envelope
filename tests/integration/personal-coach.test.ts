@@ -260,6 +260,7 @@ describe('the training coach on the phone', () => {
     const planned = (await coach()).session.exercises.map((e: any) => e.sets);
     observe('sleep_core', null, START - 8 * 3_600_000, START - 3 * 3_600_000);
     const after = await coach();
+    expect(after.easyWeek).toBe(true);
     expect(after.session.exercises.map((e: any) => e.sets)).toEqual(planned); // already easy: never cut twice
     expect([after.easier, after.recovery]).toEqual([[], 'poor']);
   });
@@ -486,7 +487,8 @@ describe('the training coach on the phone', () => {
       set('leg press', '2026-12-10'), set('leg press', '2026-12-10'), set('leg press', '2026-12-03'),
     ] });
     const muscles = { quadriceps: 'growing', glutes: 'stuck', pectorals: 'going back', dorsalMuscles: 'not enough data' };
-    const verdicts = (asOf: string) => call('PUT', '/api/agent/fitness/profile', bearer('mamba'), { fields: { growth: { asOf, muscles } } });
+    const earlier = [{ weeksAgo: 2, muscles: { quadriceps: 'growing' } }, { weeksAgo: 8, muscles: { quadriceps: 'stuck', calves: 'soon' } }];
+    const verdicts = (asOf: string) => call('PUT', '/api/agent/fitness/profile', bearer('mamba'), { fields: { growth: { asOf, muscles, earlier } } });
     await verdicts('2026-12-10');
     const { session, body } = await coach();
     const look = (e: any) => [e.exercise, e.group, e.groups, e.equipment];
@@ -500,6 +502,7 @@ describe('the training coach on the phone', () => {
     expect(part('legs')).toMatchObject({ setsToday: 0, last: { date: '2026-12-10', sets: 2 }, recovering: true, verdict: 'stuck' });
     expect(part('back')).toEqual({ group: 'back', setsToday: 0, last: null, recovering: false, verdict: null, muscles: [] });
     expect(body.verdictsAsOf).toBe('2026-12-10');
+    expect(body.earlier).toEqual([{ weeksAgo: 8, verdicts: { legs: 'stuck' } }, { weeksAgo: 2, verdicts: { legs: 'growing' } }]);
     // Too old, or not something the coach writes: unknown, never the last thing heard.
     for (const bad of ['2026-11-20', '2026-12-13', 'soon']) {
       await verdicts(bad);
