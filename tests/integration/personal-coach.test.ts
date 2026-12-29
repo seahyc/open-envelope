@@ -471,6 +471,42 @@ describe('the training coach on the phone', () => {
       { muscle: 'biceps', thisWeek: 2, average: 0.3 }, { muscle: 'lats', thisWeek: 2, average: 0.5 }] });
   });
 
+  it('draws training on a body: what a lift lights up, and how each part is doing', async () => {
+    await call('POST', '/api/agent/fitness/exercises/import', bearer('mamba'), { exercises: [
+      { name: 'Bench Press', equipment: ['flatBench', 'barbell'], primary: ['pectorals', 'armExtensors'] },
+      { name: 'Seated Press', equipment: [], primary: ['frontShoulders'] }, { name: 'DB Row', equipment: [], primary: ['dorsalMuscles'] },
+      { name: 'Leg Press', equipment: ['weightMachine'], primary: ['quadriceps', 'glutes'] },
+    ] });
+    await propose({ id: 'w', sessions: [{ date: '2026-12-12', label: 'A', reason: '', exercises: [
+      { ...exercise, alternatives: [{ ...exercise, exercise: 'db row' }] }, { ...exercise, exercise: 'seated press' }, { ...exercise, exercise: 'mystery' },
+    ] }] });
+    const set = (name: string, performedOn: string) => ({ exercise: name, performedOn, weightKg: 10, reps: 8 });
+    await call('POST', '/api/agent/fitness/sets', bearer('mamba'), { sets: [
+      set('bench press', '2026-12-12'), set('bench press', '2026-12-12'), set('bench press', '2026-12-09'),
+      set('leg press', '2026-12-10'), set('leg press', '2026-12-10'), set('leg press', '2026-12-03'),
+    ] });
+    const muscles = { quadriceps: 'growing', glutes: 'stuck', pectorals: 'going back', dorsalMuscles: 'not enough data' };
+    const verdicts = (asOf: string) => call('PUT', '/api/agent/fitness/profile', bearer('mamba'), { fields: { growth: { asOf, muscles } } });
+    await verdicts('2026-12-10');
+    const { session, body } = await coach();
+    const look = (e: any) => [e.exercise, e.group, e.groups, e.equipment];
+    expect(session.exercises.map(look)).toEqual([
+      ['bench press', 'chest', ['chest', 'arms'], 'barbell'], ['seated press', 'shoulders', ['shoulders'], undefined], ['mystery', undefined, undefined, undefined],
+    ]);
+    expect(look(session.exercises[0].alternatives[0])).toEqual(['db row', 'back', ['back'], 'dumbbell']);
+    const part = (name: string, from = body) => from.groups.find((g: any) => g.group === name);
+    expect(body.groups.map((g: any) => g.group)).toEqual(['shoulders', 'chest', 'back', 'arms', 'core', 'legs']);
+    expect(part('chest')).toMatchObject({ setsToday: 2, last: { date: '2026-12-09', sets: 1 }, recovering: false, verdict: 'going back' });
+    expect(part('legs')).toMatchObject({ setsToday: 0, last: { date: '2026-12-10', sets: 2 }, recovering: true, verdict: 'stuck' });
+    expect(part('back')).toEqual({ group: 'back', setsToday: 0, last: null, recovering: false, verdict: null, muscles: [] });
+    expect(body.verdictsAsOf).toBe('2026-12-10');
+    // Too old, or not something the coach writes: unknown, never the last thing heard.
+    for (const bad of ['2026-11-20', '2026-12-13', 'soon']) {
+      await verdicts(bad);
+      expect([(await coach()).body.verdictsAsOf, part('legs', (await coach()).body).verdict], bad).toEqual([null, null]);
+    }
+  });
+
   it('says whether recovery is known before anyone reads it as fine', async () => {
     expect((await coach()).recovery).toBe('unknown');
     for (let d = 0; d <= 6; d += 1) observe('resting_heart_rate', 55, START - d * DAY);

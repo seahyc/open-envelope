@@ -7,6 +7,7 @@
  * count are the rows in `fitness_plan_sessions`; `plan` only adds what to do on each.
  */
 import type Database from 'better-sqlite3';
+import { bodyView, drawing, type Drawn } from './body-view.js';
 import { weeklySets } from './muscles.js';
 import { parseDays, type ProgramDay } from './program.js';
 
@@ -428,11 +429,11 @@ function eased(e: PlanExercise, because: string, assisted: Set<string>, keep: nu
 }
 
 /** What the phone needs: `held` is only for working out an easier day, and every exercise lists its sets done. */
-function shown({ held: _held, alternatives, ...e }: PlanExercise, assisted: Set<string>) {
+function shown({ held: _held, alternatives, ...e }: PlanExercise, assisted: Set<string>, draw: (exercise: string) => Drawn) {
   const load = (name: string): { load?: Load } => (assisted.has(name.toLowerCase()) ? { load: 'assistance' } : {});
   return {
-    ...e, ...load(e.exercise),
-    ...(alternatives ? { alternatives: alternatives.map(({ held: _other, ...a }) => ({ ...a, ...load(a.exercise), logged: [] })) } : {}),
+    ...e, ...load(e.exercise), ...draw(e.exercise),
+    ...(alternatives ? { alternatives: alternatives.map(({ held: _other, ...a }) => ({ ...a, ...load(a.exercise), ...draw(a.exercise), logged: [] })) } : {}),
   };
 }
 
@@ -480,6 +481,7 @@ export function coachView(
   const reasons = easyWeek ? [] : detail && 'eased' in detail && detail.eased ? [...found, 'your request'] : found;
   const done = new Set(sets.map((s) => s.exercise));
   const assisted = assistedExercises(db, memberId);
+  const draw = drawing(db, memberId);
   const because = reasons.join(' and ');
   const keep = reasons.length ? share ?? EASY_SHARE : null;
   const session = detail && {
@@ -487,7 +489,7 @@ export function coachView(
     label: detail.label,
     reason: detail.reason,
     exercises: detail.exercises.map((e) => chosen(keep === null ? e : eased(e, because, assisted, keep), done)).map((e) => ({
-      ...shown(e, assisted),
+      ...shown(e, assisted, draw),
       logged: sets.filter((s) => s.exercise === e.exercise.toLowerCase()).map((s) => ({
         weightKg: s.weight_kg, reps: s.reps, ...(s.duration_s === null ? {} : { durationS: s.duration_s }),
         ...(s.rir === null ? {} : { rir: s.rir }), key: s.source === 'companion' ? s.source_ref : null,
@@ -511,7 +513,7 @@ export function coachView(
     draftId: status === 'draft' ? draft!.id : null,
     session: session ?? null,
     /** Optional, on any day: it changes neither `session` nor `trained`. */
-    daily: daily ? { ...daily, exercises: daily.exercises.map((e) => ({ ...shown(e, assisted), logged: [] })), done: Boolean(stretched) } : null,
+    daily: daily ? { ...daily, exercises: daily.exercises.map((e) => ({ ...shown(e, assisted, draw), logged: [] })), done: Boolean(stretched) } : null,
     upcoming: (status === 'draft'
       ? proposed.map((s) => ({ date: s.date, label: s.label }))
       : planned.map((p) => ({ date: p.planned_on, label: plan?.sessions.find((s) => s.date === p.planned_on)?.label ?? p.label ?? 'Training' }))
@@ -523,6 +525,8 @@ export function coachView(
     recovery,
     /** Hard sets for each muscle, this week and on average. */
     muscles: weeklySets(db, memberId, today),
+    /** The same training as a body to look at. */
+    body: bodyView(db, memberId, today),
     workouts,
     lastHeardAt: heard.at,
     painNote: PAIN_NOTE,
