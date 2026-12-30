@@ -107,8 +107,8 @@ describe('household query isolation', () => {
   });
 
   it('member identity stays inside the household', () => {
-    const yc = resolveCurrentMember(db, 'alex');
-    expect(yc?.email).toBe('alex@example.test');
+    const current = resolveCurrentMember(db, 'alex');
+    expect(current?.email).toBe('alex@example.test');
     const other = runWithHousehold('hh-2', () => resolveCurrentMember(db, 'alex'));
     expect(other?.email).toBe('other@example.test');
   });
