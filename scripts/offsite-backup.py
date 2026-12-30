@@ -91,6 +91,11 @@ try:
         sys.exit(1)
     conn = sqlite3.connect(snap)
     try:
+        # Text messages never leave the server: the snapshot is rebuilt without them, free pages included.
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sms_messages'").fetchone():
+            conn.execute('DELETE FROM sms_messages')
+            conn.commit()
+            conn.execute('VACUUM')
         if conn.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
             sys.stderr.write('snapshot failed integrity_check\n')
             sys.exit(1)
@@ -523,7 +528,8 @@ def cmd_restore_test(config, archive, compare_live, require_live_match, identity
         if compare_live:
             live = live_counts(config)
             common = sorted(set(counts) & set(live))
-            differing = [t for t in common if counts[t] != live[t]]
+            # Text messages are left out of a backup on purpose.
+            differing = [t for t in common if counts[t] != live[t] and t != 'sms_messages']
             missing_live = sorted(set(counts) - set(live))
             if require_live_match and (differing or missing_live):
                 raise Failure('live row counts differ from restored backup on ' +

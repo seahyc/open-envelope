@@ -31,7 +31,8 @@ const RATE_WINDOW_MS = 60_000;
 const AUTH_FAILURE_MAX = 10;
 const FEED_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const FUTURE_SLACK_MS = 5 * 60_000;
-const CLIENT_TIME_MAX_AGE_MS = 48 * 60 * 60_000;
+/** A forwarder that holds texts back during an outage delivers them late, with their own time. */
+const CLIENT_TIME_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 const ALERT_TIME_MAX_DRIFT_MS = 3 * 24 * 60 * 60_000;
 const SGT_OFFSET_MS = 8 * 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
