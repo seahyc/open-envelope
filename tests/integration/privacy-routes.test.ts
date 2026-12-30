@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AuthService } from '../../src/server/services/auth-service.js';
 import { LocationIngestService } from '../../src/server/services/context/location-ingest.js';
 
-const OWNER_TOKEN = `oer.mamba.${'m'.repeat(43)}`;
+const OWNER_TOKEN = `oer.nova.${'m'.repeat(43)}`;
 const PARTNER_TOKEN = `oer.spouse.${'s'.repeat(43)}`;
 const SHARED_TOKEN = `oer.shared.${'h'.repeat(43)}`;
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -88,7 +88,7 @@ describe('private by default on every web and API route', () => {
     process.env.CONTEXT_PHONE = '1';
     process.env.ALLOWED_EMAILS = 'owner@example.test,partner@example.test';
     process.env.AGENT_READ_TOKENS = [
-      `mamba:mem-owner:finance:${sha(OWNER_TOKEN)}`,
+      `nova:mem-owner:finance:${sha(OWNER_TOKEN)}`,
       `spouse:mem-partner:finance:${sha(PARTNER_TOKEN)}`,
       `shared:mem-partner:shared-finance:${sha(SHARED_TOKEN)}`,
     ].join(',');

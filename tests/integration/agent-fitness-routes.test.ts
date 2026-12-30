@@ -7,9 +7,9 @@ import { registerAgentReadRoutes } from '../../src/server/routes/agent.js';
 import { AgentReadService } from '../../src/server/services/agent/agent-read-service.js';
 import { FitnessService } from '../../src/server/services/agent/fitness-service.js';
 
-const WRITER = `oer.mamba.${'m'.repeat(43)}`;
+const WRITER = `oer.nova.${'m'.repeat(43)}`;
 const READER = `oer.coach.${'r'.repeat(43)}`;
-const NONE = `oer.chris.${'c'.repeat(43)}`;
+const NONE = `oer.atlas.${'c'.repeat(43)}`;
 const FEED = `oer.switchboard.${'s'.repeat(43)}`;
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 // 11 Dec 2026, 10:00 SGT
@@ -31,13 +31,13 @@ describe('assistant fitness routes', () => {
     db = new Database(':memory:');
     runMigrations(db, { quiet: true });
     db.prepare("INSERT OR IGNORE INTO households (id, name, created_at) VALUES ('hh-1', 'Home', ?)").run(START);
-    db.prepare("INSERT INTO household_members (id, name, email, created_at, household_id) VALUES ('alex', 'Ying Cong', 'a@example.com', ?, 'hh-1')").run(START);
+    db.prepare("INSERT INTO household_members (id, name, email, created_at, household_id) VALUES ('alex', 'Alex Tan', 'a@example.com', ?, 'hh-1')").run(START);
     const service = new AgentReadService(db, () => now, null);
     service.bootstrapFromEnv({
       AGENT_READ_TOKENS: [
-        `mamba:alex:fitness-write:${sha(WRITER)}`,
+        `nova:alex:fitness-write:${sha(WRITER)}`,
         `coach:alex:fitness:${sha(READER)}`,
-        `chris:alex:presence:${sha(NONE)}`,
+        `atlas:alex:presence:${sha(NONE)}`,
         `switchboard:alex:events:${sha(FEED)}`,
       ].join(','),
     });
@@ -54,7 +54,7 @@ describe('assistant fitness routes', () => {
     const set = { sets: [{ exercise: 'Squat', weightKg: 100, reps: 5, performedOn: '2026-12-10' }] };
     expect((await call('POST', '/api/agent/fitness/sets', READER, set)).status).toBe(403);
     expect((await call('POST', '/api/agent/fitness/sets', NONE, set)).status).toBe(403);
-    expect((await call('POST', '/api/agent/fitness/sets', `oer.mamba.${'x'.repeat(43)}`, set)).status).toBe(401);
+    expect((await call('POST', '/api/agent/fitness/sets', `oer.nova.${'x'.repeat(43)}`, set)).status).toBe(401);
     expect((await call('POST', '/api/agent/fitness/sets', WRITER, set)).status).toBe(200);
   });
 
@@ -189,7 +189,7 @@ describe('assistant fitness routes', () => {
     expect((await call('PUT', '/api/agent/fitness/profile', WRITER, { fields: { program_draft: { id: 'x' } } })).status).toBe(400);
     expect((await post('propose', { why: 'Broken', days: [{}] })).status).toBe(400);
     expect((await post('accept', { id: proposal.id })).status).toBe(200);
-    expect(await read()).toMatchObject({ days: [day('Monday', 50)], updatedBy: 'mamba' });
+    expect(await read()).toMatchObject({ days: [day('Monday', 50)], updatedBy: 'nova' });
     expect((await post('accept', { id: proposal.id })).status).toBe(409);
   });
 

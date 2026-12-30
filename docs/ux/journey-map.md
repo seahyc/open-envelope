@@ -1,6 +1,6 @@
 # OpenEnvelope — user journey map
 
-Source read: `ying-cong-seah/openenvelope@main` (remote, Cursor Origin). Files referenced: `src/server/index.ts`, `src/server/services/{onboarding,budget,transaction,transfer,reconciliation,pipeline,import}-service.ts`, `src/server/db/schema.ts`, `src/server/pipeline/definition.ts`, `src/client/App.tsx`, `src/client/views/*.tsx`.
+Source read: `seahyc/open-envelope@main`. Files referenced: `src/server/index.ts`, `src/server/services/{onboarding,budget,transaction,transfer,reconciliation,pipeline,import}-service.ts`, `src/server/db/schema.ts`, `src/server/pipeline/definition.ts`, `src/client/App.tsx`, `src/client/views/*.tsx`.
 All examples below are made up (Kopi Corner, FairMart, S$4.80 …).
 
 **First run for any couple** (sign-up, invite, tenant boundary, P1/P2 wizards) lives in `docs/ux/onboarding-general.md` (states G-01…G-99). This file keeps the daily driver after a household is live. S-02, S-03, S-10, S-11 are superseded there for multi-household.

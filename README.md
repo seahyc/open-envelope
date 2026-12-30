@@ -456,7 +456,7 @@ Example, from an assistant:
 
 ```bash
 curl -sS https://open-envelope.example.com/api/ingest/phone/agent/prompts \
-  -H "Authorization: Bearer agent.mamba.$MAMBA_PHONE_SECRET" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer agent.nova.$NOVA_PHONE_SECRET" -H 'Content-Type: application/json' \
   -d '{"body":"You are at Changi T3. On SQ322 at 23:55?","options":[{"id":"yes","label":"Yes"},{"id":"other","label":"Other flight"},{"id":"dropoff","label":"Dropping someone off"}],"allowText":true,"place":{"lat":1.3554,"lng":103.9864,"label":"Changi T3"},"dedupeKey":"flight-SQ322-2026-12-11"}'
 ```
 
@@ -467,9 +467,9 @@ Bots (or any script) can read through `/api/agent/*` with their own token, witho
 Mint a token, give the first line to the bot (a 0600 file it alone reads), and append the second to `AGENT_READ_TOKENS` in `.env` (comma-separated). The server keeps only a sha256 of each token.
 
 ```bash
-node scripts/mint-agent-token.mjs mamba alex location+finance+events mamba
-# token=oer.mamba.<secret>
-# env=mamba:alex:location+finance+events:<sha256>:mamba
+node scripts/mint-agent-token.mjs nova alex location+finance+events nova
+# token=oer.nova.<secret>
+# env=nova:alex:location+finance+events:<sha256>:nova
 ```
 
 To remove a reader without a restart, keep entries in a file instead: `AGENT_READ_TOKENS_FILE=/run/readers/readers`, one entry a line, `#` for comments. The server reads it again when it changes, so a removed line is refused at its next request. Mount the folder read-only and replace the file by renaming a new one over it; a single mounted file keeps pointing at the old one. If the file is missing, none of its readers gets in. A name also in `AGENT_READ_TOKENS` is skipped.

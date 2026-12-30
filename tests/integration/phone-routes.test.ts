@@ -11,10 +11,10 @@ import { PhoneService } from '../../src/server/services/phone/phone-service.js';
 import { openOnDevice } from '../../src/server/services/phone/push-crypto.js';
 
 const DEVICE_SECRET = 'device-secret-for-tests-1';
-const AGENT_SECRET = 'mamba-secret-for-tests-0123456789';
-const MAMBA = { Authorization: `Bearer agent.mamba.${AGENT_SECRET}`, 'Content-Type': 'application/json' };
+const AGENT_SECRET = 'nova-secret-for-tests-0123456789';
+const NOVA = { Authorization: `Bearer agent.nova.${AGENT_SECRET}`, 'Content-Type': 'application/json' };
 const PHONE = {
-  Authorization: `Basic ${Buffer.from(`yc-iphone:${DEVICE_SECRET}`).toString('base64')}`,
+  Authorization: `Basic ${Buffer.from(`alex-iphone:${DEVICE_SECRET}`).toString('base64')}`,
   'Content-Type': 'application/json',
 };
 // 11 Dec 2026, 10:00 SGT
@@ -41,7 +41,7 @@ describe('phone app and assistant routes', () => {
   const register = () => call('POST', '/api/ingest/phone/register', PHONE, {
     apnsToken: TOKEN, apnsEnv: 'production', bundleId: 'com.example.companion', pushPublicKey: devicePublic(), appVersion: '0.1 (1)',
   });
-  const ask = (body: Record<string, unknown> = {}) => call('POST', '/api/ingest/phone/agent/prompts', MAMBA, {
+  const ask = (body: Record<string, unknown> = {}) => call('POST', '/api/ingest/phone/agent/prompts', NOVA, {
     title: 'Flight check',
     body: "You're at Changi T3. On SQ322 at 23:55?",
     options: [{ id: 'yes', label: 'Yes' }, { id: 'other', label: 'Other flight' }, { id: 'dropoff', label: 'Dropping someone off' }],
@@ -60,9 +60,9 @@ describe('phone app and assistant routes', () => {
     runMigrations(db, { quiet: true });
     db.prepare("INSERT INTO household_members (id, name, email, created_at) VALUES ('mem-alex', 'Alex', 'alex@example.com', ?)").run(START);
     location = new LocationIngestService(db, { reverse: async () => 'Changi Airport T3' }, () => now);
-    location.upsertDevice('yc-iphone', 'mem-alex', DEVICE_SECRET);
+    location.upsertDevice('alex-iphone', 'mem-alex', DEVICE_SECRET);
     const phone = new PhoneService(db, async (request) => { pushes.push(request); return pushReply; }, () => now, { dailyBudget: 2 });
-    phone.bootstrapFromEnv({ PHONE_AGENTS: `mamba:alex:${AGENT_SECRET},chris:alex:${'c'.repeat(30)},bad:alex:short` });
+    phone.bootstrapFromEnv({ PHONE_AGENTS: `nova:alex:${AGENT_SECRET},atlas:alex:${'c'.repeat(30)},bad:alex:short` });
     app = new Hono();
     registerLocationIngestRoute(app, { locationIngest: location, triangulate: { forRecentTransactions: () => 0 } });
     registerPhoneRoutes(app, { phone });
@@ -83,20 +83,20 @@ describe('phone app and assistant routes', () => {
   });
 
   it('refuses wrong phone and assistant credentials', async () => {
-    const wrongPhone = { ...PHONE, Authorization: `Basic ${Buffer.from('yc-iphone:nope').toString('base64')}` };
+    const wrongPhone = { ...PHONE, Authorization: `Basic ${Buffer.from('alex-iphone:nope').toString('base64')}` };
     expect((await call('GET', '/api/ingest/phone/prompts', wrongPhone)).status).toBe(401);
-    expect((await call('GET', '/api/ingest/phone/agent/context', { Authorization: 'Bearer agent.mamba.wrong-secret-wrong-secret' })).status).toBe(401);
+    expect((await call('GET', '/api/ingest/phone/agent/context', { Authorization: 'Bearer agent.nova.wrong-secret-wrong-secret' })).status).toBe(401);
     expect((await call('GET', '/api/ingest/phone/agent/context', { Authorization: `Bearer agent.bad.short` })).status).toBe(401);
     // The phone's Basic credentials are not an assistant token, and the other way round.
     expect((await call('GET', '/api/ingest/phone/agent/context', PHONE)).status).toBe(401);
-    expect((await call('GET', '/api/ingest/phone/prompts', MAMBA)).status).toBe(401);
+    expect((await call('GET', '/api/ingest/phone/prompts', NOVA)).status).toBe(401);
   });
 
   it('stops taking the old device secret once it is re-issued', async () => {
     expect((await call('GET', '/api/ingest/phone/prompts', PHONE)).status).toBe(200);
-    location.upsertDevice('yc-iphone', 'mem-alex', 'a-brand-new-device-secret');
+    location.upsertDevice('alex-iphone', 'mem-alex', 'a-brand-new-device-secret');
     expect((await call('GET', '/api/ingest/phone/prompts', PHONE)).status).toBe(401);
-    const fresh = { ...PHONE, Authorization: `Basic ${Buffer.from('yc-iphone:a-brand-new-device-secret').toString('base64')}` };
+    const fresh = { ...PHONE, Authorization: `Basic ${Buffer.from('alex-iphone:a-brand-new-device-secret').toString('base64')}` };
     expect((await call('GET', '/api/ingest/phone/prompts', fresh)).status).toBe(200);
   });
 
@@ -130,7 +130,7 @@ describe('phone app and assistant routes', () => {
     const oe = (push.payload as { oe: { id: string; epk: string; box: string } }).oe;
     expect(oe.id).toBe(prompt.id);
     const opened = JSON.parse(openOnDevice(oe, DEVICE_PRIVATE, prompt.id)) as Record<string, unknown>;
-    expect(opened).toMatchObject({ agent: 'mamba', body: "You're at Changi T3. On SQ322 at 23:55?", allowText: true });
+    expect(opened).toMatchObject({ agent: 'nova', body: "You're at Changi T3. On SQ322 at 23:55?", allowText: true });
 
     const open = await (await call('GET', '/api/ingest/phone/prompts', PHONE)).json() as { prompts: Array<{ id: string }> };
     expect(open.prompts.map((p) => p.id)).toEqual([prompt.id]);
@@ -142,14 +142,14 @@ describe('phone app and assistant routes', () => {
     expect((await call('POST', `/api/ingest/phone/prompts/${prompt.id}/answer`, PHONE, { kind: 'option', option: 'dropoff' })).status).toBe(200);
     expect((await call('POST', `/api/ingest/phone/prompts/${prompt.id}/answer`, PHONE, { kind: 'option', option: 'yes' })).status).toBe(409);
 
-    const read = await (await call('GET', `/api/ingest/phone/agent/prompts/${prompt.id}`, MAMBA)).json() as { prompt: Record<string, unknown> };
+    const read = await (await call('GET', `/api/ingest/phone/agent/prompts/${prompt.id}`, NOVA)).json() as { prompt: Record<string, unknown> };
     expect(read.prompt).toMatchObject({ status: 'answered', answer: { kind: 'option', option: 'dropoff', optionLabel: 'Dropping someone off', at: now } });
 
-    const changed = await (await call('GET', `/api/ingest/phone/agent/prompts?since=${START}`, MAMBA)).json() as { prompts: unknown[] };
+    const changed = await (await call('GET', `/api/ingest/phone/agent/prompts?since=${START}`, NOVA)).json() as { prompts: unknown[] };
     expect(changed.prompts).toHaveLength(1);
-    // Another assistant cannot read Mamba's question.
-    const chris = { Authorization: `Bearer agent.chris.${'c'.repeat(30)}` };
-    expect((await call('GET', `/api/ingest/phone/agent/prompts/${prompt.id}`, chris)).status).toBe(404);
+    // Another assistant cannot read Nova's question.
+    const atlas = { Authorization: `Bearer agent.atlas.${'c'.repeat(30)}` };
+    expect((await call('GET', `/api/ingest/phone/agent/prompts/${prompt.id}`, atlas)).status).toBe(404);
   });
 
   it('takes a typed answer only when the question allows one', async () => {
@@ -223,10 +223,10 @@ describe('phone app and assistant routes', () => {
     const post = (headers: Record<string, string>) => app.request('/api/ingest/phone/agent/prompts', {
       method: 'POST', headers, body: endless(), duplex: 'half',
     } as RequestInit);
-    expect((await post({ Authorization: 'Bearer agent.mamba.wrong-secret-wrong-secret' })).status).toBe(401);
+    expect((await post({ Authorization: 'Bearer agent.nova.wrong-secret-wrong-secret' })).status).toBe(401);
     expect(pulled).toBeLessThanOrEqual(1);
     pulled = 0;
-    expect((await post(MAMBA)).status).toBe(413);
+    expect((await post(NOVA)).status).toBe(413);
     expect(pulled).toBeLessThan(10);
   });
 
@@ -236,7 +236,7 @@ describe('phone app and assistant routes', () => {
     const dismissed = await call('POST', `/api/ingest/phone/prompts/${a.prompt.id}/answer`, PHONE, { kind: 'dismissed' });
     expect(await dismissed.json()).toMatchObject({ prompt: { status: 'dismissed' } });
     const b = await (await ask({ dedupeKey: 'b' })).json() as { prompt: { id: string } };
-    const cancelled = await call('DELETE', `/api/ingest/phone/agent/prompts/${b.prompt.id}`, MAMBA);
+    const cancelled = await call('DELETE', `/api/ingest/phone/agent/prompts/${b.prompt.id}`, NOVA);
     expect(await cancelled.json()).toMatchObject({ prompt: { status: 'cancelled' } });
     const open = await (await call('GET', '/api/ingest/phone/prompts', PHONE)).json() as { prompts: unknown[] };
     expect(open.prompts).toEqual([]);
@@ -246,7 +246,7 @@ describe('phone app and assistant routes', () => {
     await register();
     const q = await (await ask({ expiresInMinutes: 5 })).json() as { prompt: { id: string } };
     now += 6 * 60_000;
-    const read = await (await call('GET', `/api/ingest/phone/agent/prompts/${q.prompt.id}`, MAMBA)).json() as { prompt: { status: string } };
+    const read = await (await call('GET', `/api/ingest/phone/agent/prompts/${q.prompt.id}`, NOVA)).json() as { prompt: { status: string } };
     expect(read.prompt.status).toBe('expired');
     const late = await call('POST', `/api/ingest/phone/prompts/${q.prompt.id}/answer`, PHONE, { kind: 'option', option: 'yes' });
     expect(await late.json()).toMatchObject({ prompt: { status: 'answered' } });
@@ -270,11 +270,11 @@ describe('phone app and assistant routes', () => {
     await call('POST', '/api/ingest/location', PHONE, {
       _type: 'location', lat: 1.3555, lon: 103.9865, tst: Math.floor(now / 1000), acc: 20, batt: 50, bs: 1, t: 'v', vis: 'dep', motion: 'walking',
     });
-    const context = await (await call('GET', '/api/ingest/phone/agent/context', MAMBA)).json() as Record<string, any>;
+    const context = await (await call('GET', '/api/ingest/phone/agent/context', NOVA)).json() as Record<string, any>;
     expect(context.location).toMatchObject({ lat: 1.3555, battery: 50, batteryState: 'unplugged', trigger: 'v', visit: 'dep', motion: 'walking', ageSeconds: 0 });
     // An arrival and a departure 50 minutes apart make one visit, with nothing in between.
     expect(context.lastVisit).toMatchObject({ placeName: 'Changi Airport T3', arrivedAt: arrived * 1000, leftAt: now });
-    expect(context.phone).toMatchObject({ deviceId: 'yc-iphone', push: true, appVersion: '0.1 (1)' });
+    expect(context.phone).toMatchObject({ deviceId: 'alex-iphone', push: true, appVersion: '0.1 (1)' });
     expect(context.questions).toEqual({ sentToday: 0, dailyBudget: 2, remaining: 2 });
   });
 
@@ -288,7 +288,7 @@ describe('phone app and assistant routes', () => {
     await post({ motion: 'still' });
     now += 3 * 60 * 60_000;
     await post({ vis: 'dep' });
-    const context = await (await call('GET', '/api/ingest/phone/agent/context', MAMBA)).json() as Record<string, any>;
+    const context = await (await call('GET', '/api/ingest/phone/agent/context', NOVA)).json() as Record<string, any>;
     expect(context.lastVisit).toMatchObject({ arrivedAt: arrived, leftAt: now });
   });
 

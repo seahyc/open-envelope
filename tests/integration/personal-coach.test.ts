@@ -42,7 +42,7 @@ describe('the training coach on the phone', () => {
   const coach = async (device = 'a-phone') =>
     ((await (await call('GET', '/api/ingest/phone/today', basic(device))).json()) as any).coach;
   const propose = (value: unknown = draft) =>
-    call('PUT', '/api/agent/fitness/profile', bearer('mamba'), { fields: { plan_draft: value } });
+    call('PUT', '/api/agent/fitness/profile', bearer('nova'), { fields: { plan_draft: value } });
   const planned = () => (db.prepare('SELECT planned_on FROM fitness_plan_sessions ORDER BY planned_on').all() as any[])
     .map((r) => r.planned_on);
   const observe = (kind: string, value: number | null, at: number, end: number | null = null) =>
@@ -63,7 +63,7 @@ describe('the training coach on the phone', () => {
     location.upsertDevice('a-phone', 'mem-a', SECRET);
     location.upsertDevice('s-phone', 'mem-s', SECRET);
     const agentRead = new AgentReadService(db, () => now, null);
-    agentRead.bootstrapFromEnv({ AGENT_READ_TOKENS: `${entry('mamba', 'alex')},${entry('spouse', 'alex')}` });
+    agentRead.bootstrapFromEnv({ AGENT_READ_TOKENS: `${entry('nova', 'alex')},${entry('spouse', 'alex')}` });
     agentRead.sharing.set('mem-a', 'spouse', 'health', 'off');
     app = new Hono();
     registerPhoneRoutes(app, { phone: new PhoneService(db, null, () => now) });
@@ -100,11 +100,11 @@ describe('the training coach on the phone', () => {
   it('accepts from the assistant too, and never plans a day already gone', async () => {
     await propose();
     now = START + DAY;
-    expect((await call('POST', '/api/agent/fitness/plan/accept', bearer('mamba'), { id: 'week-1' })).status).toBe(200);
+    expect((await call('POST', '/api/agent/fitness/plan/accept', bearer('nova'), { id: 'week-1' })).status).toBe(200);
     expect(planned()).toEqual(['2026-12-13']);
     now = START + 9 * DAY;
     await propose({ ...draft, id: 'old' });
-    expect((await call('POST', '/api/agent/fitness/plan/accept', bearer('mamba'), { id: 'old' })).status).toBe(409);
+    expect((await call('POST', '/api/agent/fitness/plan/accept', bearer('nova'), { id: 'old' })).status).toBe(409);
   });
 
   it('keeps where an accepted week came from, so its numbers can be brought up to date', async () => {
@@ -112,7 +112,7 @@ describe('the training coach on the phone', () => {
     const week = { id: 'program-1', programId: 'fp-1', sessions: [{ date: '2026-12-12', label: 'Monday', reason: 'x', dayKey: 'mon', exercises: [lift] }] };
     await propose(week);
     await call('POST', '/api/ingest/phone/coach/accept', basic('a-phone'), { id: 'program-1' });
-    const summary = (await (await call('GET', '/api/agent/fitness/summary', bearer('mamba'))).json()) as any;
+    const summary = (await (await call('GET', '/api/agent/fitness/summary', bearer('nova'))).json()) as any;
     expect(summary.profile.plan).toEqual({ ...week, acceptedAt: START });
     expect(summary.profile.plan_draft).toBeUndefined();
   });
@@ -178,7 +178,7 @@ describe('the training coach on the phone', () => {
     });
 
     db.prepare('DELETE FROM personal_observations').run();
-    const lifted = (on: string) => call('POST', '/api/agent/fitness/sets', bearer('mamba'),
+    const lifted = (on: string) => call('POST', '/api/agent/fitness/sets', bearer('nova'),
       { sets: [{ exercise: 'bench press', weightKg: 40, reps: 10, performedOn: on }] });
     await lifted('2026-11-28');
     expect((await coach()).easier).toEqual(['first week back after 14 days off']);
@@ -202,7 +202,7 @@ describe('the training coach on the phone', () => {
     const lift = { exercise: 'bench press', sets: 4, reps: 10, rir: 2, weightKg: 40, reason: 'Same weight.' };
     const week = { id: 'week-1', sessions: ['2026-12-12', '2026-12-15', '2026-12-16'].map((date) => ({ date, label: 'Upper', reason: '', exercises: [lift] })) };
     await propose(week);
-    const lifted = (on: string) => call('POST', '/api/agent/fitness/sets', bearer('mamba'),
+    const lifted = (on: string) => call('POST', '/api/agent/fitness/sets', bearer('nova'),
       { sets: [{ exercise: 'bench press', weightKg: 40, reps: 10, performedOn: on }] });
     const first = async () => (await coach()).session.exercises[0];
     expect((await coach()).easier).toEqual([]);
@@ -229,7 +229,7 @@ describe('the training coach on the phone', () => {
   it('keeps the longer-break rule past 90 days as it was, and does nothing under 14', async () => {
     const lift = { exercise: 'bench press', sets: 4, reps: 10, rir: 2, weightKg: 40, reason: 'Same weight.' };
     await propose({ id: 'week-1', sessions: [{ date: '2026-12-12', label: 'Upper', reason: '', exercises: [lift] }] });
-    const lifted = (on: string) => call('POST', '/api/agent/fitness/sets', bearer('mamba'),
+    const lifted = (on: string) => call('POST', '/api/agent/fitness/sets', bearer('nova'),
       { sets: [{ exercise: 'bench press', weightKg: 40, reps: 10, performedOn: on }] });
     await lifted('2026-09-01'); // 102 days
     expect((await coach()).easier).toEqual(['102 days since your last session']);
@@ -268,7 +268,7 @@ describe('the training coach on the phone', () => {
   it('puts an alternative he does in the exercise\'s place, and leaves warm-ups out of the count', async () => {
     const withOther = { ...exercise, alternatives: [{ ...exercise, exercise: 'Machine Press', weightKg: 30 }] };
     await propose({ id: 'week-3', sessions: [{ date: '2026-12-12', label: 'Upper', reason: '', exercises: [withOther] }] });
-    const log = (kind: string, name: string) => call('POST', '/api/agent/fitness/sets', bearer('mamba'),
+    const log = (kind: string, name: string) => call('POST', '/api/agent/fitness/sets', bearer('nova'),
       { sets: [{ exercise: name, weightKg: 20, reps: 10, performedOn: '2026-12-12', kind }] });
     await log('warmup', 'machine press');
     expect((await coach()).session.exercises[0]).toMatchObject({ exercise: 'bench press', logged: [] });
@@ -285,7 +285,7 @@ describe('the training coach on the phone', () => {
     ],
   });
   const change = (body: unknown, device = 'a-phone') => call('POST', '/api/ingest/phone/coach/session', basic(device), body);
-  const planOf = async () => ((await (await call('GET', '/api/agent/fitness/summary', bearer('mamba'))).json()) as any).profile;
+  const planOf = async () => ((await (await call('GET', '/api/agent/fitness/summary', bearer('nova'))).json()) as any).profile;
 
   it('swaps today\'s exercise from the watch, twice without harm, and remembers the pick', async () => {
     await twoDays();
@@ -303,7 +303,7 @@ describe('the training coach on the phone', () => {
 
   it('makes today easier on request, and undoes it', async () => {
     await twoDays();
-    const ask = (ease: boolean) => call('POST', '/api/agent/fitness/session', bearer('mamba'), { date: '2026-12-12', ease });
+    const ask = (ease: boolean) => call('POST', '/api/agent/fitness/session', bearer('nova'), { date: '2026-12-12', ease });
     expect((await ask(true)).status).toBe(200);
     expect(await coach()).toMatchObject({ easier: ['your request'], session: { exercises: [{ sets: 2, weightKg: 40 }] } });
     await ask(false);
@@ -314,8 +314,8 @@ describe('the training coach on the phone', () => {
   describe('an exercise where the number is a machine\'s help', () => {
     const assisted = { exercise: 'Assisted Pull-Up', sets: 3, reps: 8, rir: 2, weightKg: 20, reason: 'Less help.', held: { reps: 10, weightKg: 25 } };
     const library = async () => {
-      await call('POST', '/api/agent/fitness/exercises/import', bearer('mamba'), { exercises: [{ name: 'Assisted Pull-Up' }, { name: 'Bench Press' }] });
-      return call('PUT', '/api/agent/fitness/exercises/load', bearer('mamba'), { exercise: 'Assisted Pull-Up', load: 'assistance' });
+      await call('POST', '/api/agent/fitness/exercises/import', bearer('nova'), { exercises: [{ name: 'Assisted Pull-Up' }, { name: 'Bench Press' }] });
+      return call('PUT', '/api/agent/fitness/exercises/load', bearer('nova'), { exercise: 'Assisted Pull-Up', load: 'assistance' });
     };
     const week = (...exercises: unknown[]) => ({ id: 'week-1', sessions: [{ date: '2026-12-12', label: 'Pull', reason: '', exercises }] });
     const ease = () => call('POST', '/api/ingest/phone/coach/session', basic('a-phone'), { date: '2026-12-12', ease: true });
@@ -324,15 +324,15 @@ describe('the training coach on the phone', () => {
 
     it('is marked in the library, survives another import, and reaches the phone', async () => {
       expect((await library()).status).toBe(200);
-      await call('POST', '/api/agent/fitness/exercises/import', bearer('mamba'), { exercises: [{ name: 'Assisted Pull-Up' }] });
-      const { exercises } = await (await call('GET', '/api/agent/fitness/exercises', bearer('mamba'))).json() as any;
+      await call('POST', '/api/agent/fitness/exercises/import', bearer('nova'), { exercises: [{ name: 'Assisted Pull-Up' }] });
+      const { exercises } = await (await call('GET', '/api/agent/fitness/exercises', bearer('nova'))).json() as any;
       expect(exercises.map((e: any) => [e.name, e.load])).toEqual([['Assisted Pull-Up', 'assistance'], ['Bench Press', 'added']]);
       await propose(week({ ...exercise, alternatives: [assisted] }));
       const [first] = (await coach()).session.exercises;
       expect(first).not.toHaveProperty('load');
       expect(first.alternatives[0]).toMatchObject({ load: 'assistance', weightKg: 20 });
-      expect((await call('PUT', '/api/agent/fitness/exercises/load', bearer('mamba'), { exercise: 'unknown', load: 'assistance' })).status).toBe(400);
-      expect((await call('PUT', '/api/agent/fitness/exercises/load', bearer('mamba'), { exercise: 'bench press', load: 'heavy' })).status).toBe(400);
+      expect((await call('PUT', '/api/agent/fitness/exercises/load', bearer('nova'), { exercise: 'unknown', load: 'assistance' })).status).toBe(400);
+      expect((await call('PUT', '/api/agent/fitness/exercises/load', bearer('nova'), { exercise: 'bench press', load: 'heavy' })).status).toBe(400);
     });
 
     it('gets more help on an easier day, never less', async () => {
@@ -372,11 +372,11 @@ describe('the training coach on the phone', () => {
     await call('POST', '/api/ingest/phone/coach/accept', basic('a-phone'), { id: 'week-1' });
     expect(planned()).toEqual(['2026-12-13']);
     expect(await coach()).toMatchObject({ session: null, trained: false, daily: { label: 'Daily stretch', done: false, exercises: [{ exercise: 'Calf Stretch', durationS: 45 }] } });
-    await call('POST', '/api/agent/fitness/sets', bearer('mamba'), { sets: [{ exercise: 'Calf Stretch', weightKg: 0, reps: 0, durationS: 45, kind: 'mobility', performedOn: '2026-12-12' }] });
+    await call('POST', '/api/agent/fitness/sets', bearer('nova'), { sets: [{ exercise: 'Calf Stretch', weightKg: 0, reps: 0, durationS: 45, kind: 'mobility', performedOn: '2026-12-12' }] });
     expect(await coach()).toMatchObject({ session: null, trained: false, daily: { done: true } });
     // Changing the week keeps both, so the coach can plan the next one the same way.
     await call('POST', '/api/ingest/phone/coach/session', basic('a-phone'), { date: '2026-12-13', moveTo: '2026-12-14' });
-    const summary = await (await call('GET', '/api/agent/fitness/summary', bearer('mamba'))).json() as any;
+    const summary = await (await call('GET', '/api/agent/fitness/summary', bearer('nova'))).json() as any;
     expect(summary.trainedDays).toEqual([]);
     expect(summary.latestSets).toEqual([]);
     expect(summary.profile.plan).toMatchObject({ daily: { label: 'Daily stretch' }, extra: [{ key: 'daily', optional: true }] });
@@ -453,17 +453,17 @@ describe('the training coach on the phone', () => {
   });
 
   it('counts hard sets for each muscle, from our own table where there is one', async () => {
-    const put = (exercises: unknown[]) => call('PUT', '/api/agent/fitness/exercises/muscles', bearer('mamba'), { exercises });
+    const put = (exercises: unknown[]) => call('PUT', '/api/agent/fitness/exercises/muscles', bearer('nova'), { exercises });
     const library = { exercises: [{ name: 'Row', primary: ['lats'], secondary: ['biceps'] }, { name: 'Curl' }, { name: 'Crow Pose' }] };
-    await call('POST', '/api/agent/fitness/exercises/import', bearer('mamba'), library);
+    await call('POST', '/api/agent/fitness/exercises/import', bearer('nova'), library);
     expect((await put([{ name: 'Curl', primary: ['biceps'], secondary: [] }, { name: 'Crow Pose', primary: [], secondary: [] }])).status).toBe(200);
     expect((await put([{ name: 'Row', primary: ['chest'], secondary: [] }, { name: 'Unheard of', primary: [], secondary: [] }])).status).toBe(400);
-    await call('POST', '/api/agent/fitness/exercises/import', bearer('mamba'), library);
-    const { exercises } = await (await call('GET', '/api/agent/fitness/exercises', bearer('mamba'))).json() as any;
+    await call('POST', '/api/agent/fitness/exercises/import', bearer('nova'), library);
+    const { exercises } = await (await call('GET', '/api/agent/fitness/exercises', bearer('nova'))).json() as any;
     expect(exercises.map((e: any) => [e.name, e.primary])).toEqual([['Crow Pose', []], ['Curl', ['biceps']], ['Row', ['lats']]]);
     // 12 December is a Saturday: its week began on the 7th.
     const set = (exercise: string, performedOn: string, more = {}) => ({ exercise, performedOn, weightKg: 10, reps: 8, ...more });
-    await call('POST', '/api/agent/fitness/sets', bearer('mamba'), { sets: [
+    await call('POST', '/api/agent/fitness/sets', bearer('nova'), { sets: [
       set('row', '2026-12-07'), set('row', '2026-12-12'), set('curl', '2026-12-12'), set('row', '2026-12-12', { kind: 'warmup' }),
       set('curl', '2026-12-12', { reps: 0, durationS: 30 }), set('row', '2026-12-06'), set('row', '2026-11-09'), set('row', '2026-11-08'),
       set('crow pose', '2026-12-12'), set('mystery', '2026-12-12'),
@@ -473,7 +473,7 @@ describe('the training coach on the phone', () => {
   });
 
   it('draws training on a body: what a lift lights up, and how each part is doing', async () => {
-    await call('POST', '/api/agent/fitness/exercises/import', bearer('mamba'), { exercises: [
+    await call('POST', '/api/agent/fitness/exercises/import', bearer('nova'), { exercises: [
       { name: 'Bench Press', equipment: ['flatBench', 'barbell'], primary: ['pectorals', 'armExtensors'] },
       { name: 'Seated Press', equipment: [], primary: ['frontShoulders'] }, { name: 'DB Row', equipment: [], primary: ['dorsalMuscles'] },
       { name: 'Leg Press', equipment: ['weightMachine'], primary: ['quadriceps', 'glutes'] },
@@ -482,13 +482,13 @@ describe('the training coach on the phone', () => {
       { ...exercise, alternatives: [{ ...exercise, exercise: 'db row' }] }, { ...exercise, exercise: 'seated press' }, { ...exercise, exercise: 'mystery' },
     ] }] });
     const set = (name: string, performedOn: string) => ({ exercise: name, performedOn, weightKg: 10, reps: 8 });
-    await call('POST', '/api/agent/fitness/sets', bearer('mamba'), { sets: [
+    await call('POST', '/api/agent/fitness/sets', bearer('nova'), { sets: [
       set('bench press', '2026-12-12'), set('bench press', '2026-12-12'), set('bench press', '2026-12-09'),
       set('leg press', '2026-12-10'), set('leg press', '2026-12-10'), set('leg press', '2026-12-03'),
     ] });
     const muscles = { quadriceps: 'growing', glutes: 'stuck', pectorals: 'going back', dorsalMuscles: 'not enough data' };
     const earlier = [{ weeksAgo: 2, muscles: { quadriceps: 'growing' } }, { weeksAgo: 8, muscles: { quadriceps: 'stuck', calves: 'soon' } }];
-    const verdicts = (asOf: string) => call('PUT', '/api/agent/fitness/profile', bearer('mamba'), { fields: { growth: { asOf, muscles, earlier } } });
+    const verdicts = (asOf: string) => call('PUT', '/api/agent/fitness/profile', bearer('nova'), { fields: { growth: { asOf, muscles, earlier } } });
     await verdicts('2026-12-10');
     const { session, body } = await coach();
     const look = (e: any) => [e.exercise, e.group, e.groups, e.equipment];
@@ -544,7 +544,7 @@ describe('the training coach on the phone', () => {
     expect(await coach('s-phone')).toMatchObject({ status: 'none', session: null, lastHeardAt: null });
     expect((await call('GET', '/api/agent/fitness/coach', bearer('spouse'))).status).toBe(403);
     expect((await call('POST', '/api/agent/fitness/plan/accept', bearer('spouse'), { id: 'week-1' })).status).toBe(403);
-    const mine = (await (await call('GET', '/api/agent/fitness/coach', bearer('mamba'))).json()) as any;
+    const mine = (await (await call('GET', '/api/agent/fitness/coach', bearer('nova'))).json()) as any;
     expect(mine.coach).toEqual(await coach());
   });
 });

@@ -13,5 +13,6 @@ regexes = [
     '''(alex|sam)@example\.com''',
     '''wrong:wrong''',
     '''mamba-secret-for-tests-0123456789''',
+    '''nova-secret-for-tests-0123456789''',
     '''ciU/uQTQyAupW1aJ7UUtvrtOq8sAmk/\+MxONagT0ReY=''',
 ]
