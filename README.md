@@ -317,6 +317,14 @@ services:
     image: openenvelope:abcdef0
 ```
 
+### Automatic upgrades
+
+On a server with a pinned image (above), `sudo scripts/auto-update/install.sh` adds a systemd timer that checks `main` every five minutes and releases its newest commit with `release-on-server.sh`, once every CI run for that commit has passed. A release that does not become healthy is rolled back to the previous image; the database is never restored or deleted. A release that touches the database code keeps an extra copy, `/data/pre-migration-*.db`.
+
+It holds, and says why, a release that changes `scripts/offsite-backup.py` (update the backup gate first) or `docker-compose.yml` (update the server's copy by hand), and one that would undo a rollback made by hand. `openenvelope-autoupdate status | check | approve SHA | pause | resume` controls it. Set `NOTIFY_CMD` in `/etc/openenvelope-autoupdate.env` to be told about held and failed releases; without it they show only in `journalctl -u openenvelope-autoupdate`.
+
+The installed scripts are copies: a change to them takes effect after running the installer again. Undo with `sudo scripts/auto-update/install.sh --uninstall`. Anyone who can merge to `main` can change what runs on the server.
+
 ### Free Hosting Option: Oracle Cloud + Cloudflare
 
 Deploy on Oracle Cloud Always Free tier (ARM-based VM):

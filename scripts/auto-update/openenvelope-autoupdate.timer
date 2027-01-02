@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a new Open Envelope release
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=1min
+
+[Install]
+WantedBy=timers.target

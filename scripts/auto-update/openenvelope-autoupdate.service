@@ -1,0 +1,12 @@
+[Unit]
+Description=Release the newest Open Envelope commit that passed CI
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+EnvironmentFile=-/etc/openenvelope-autoupdate.env
+ExecStart=/usr/local/bin/openenvelope-autoupdate run
+# Covers a build on a small server, two health waits and a rollback.
+TimeoutStartSec=45min
