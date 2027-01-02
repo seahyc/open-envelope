@@ -13,7 +13,7 @@ echo "$*" >> "$FAKE/calls"
 case $1 in
   exec)
     shift 3
-    if [ "$2" = -c ]; then sh -c "$(printf %s "$3" | sed "s|/data/|$FAKE/data/|g")" "$4" "$5"
+    if [ "$2" = -c ]; then PATH="$FAKE/bin:$PATH" sh -c "$(printf %s "$3" | sed "s|/data/|$FAKE/data/|g")" "$4" "$5"
     else shift 3; sed "s|/data/|$FAKE/data/|g" | PATH="$FAKE/bin:$PATH" sh -s -- "$@"; fi ;;
   inspect)
     image=$(sed -nE 's/^ +image: //p' "$OE_DIR/docker-compose.override.yml")
@@ -48,7 +48,7 @@ describe.runIf(process.platform === 'linux')('openenvelope-autoupdate', () => {
     encoding: 'utf8',
     env: {
       ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, FAKE: dir, OE_DIR: file('app'),
-      OE_STATE_DIR: file('state'), OE_REPO: file('origin'), OE_RELEASE_SCRIPT: RELEASE, OE_HEALTH_SECONDS: '0',
+      OE_STATE_DIR: file('state'), OE_REPO: file('origin'), OE_RELEASE_SCRIPT: RELEASE, OE_CONF: file('none'), OE_HEALTH_SECONDS: '0',
       NOTIFY_CMD: `sh -c 'echo "$0" >> "$FAKE/told"'`,
     },
   });
@@ -133,6 +133,34 @@ describe.runIf(process.platform === 'linux')('openenvelope-autoupdate', () => {
     fs.writeFileSync(file('app/docker-compose.override.yml'), image().replace(/openenvelope:[0-9a-f]{7}/, `openenvelope:${live}`));
     expect(run().stdout).toContain('by hand');
     expect(image()).toContain(`openenvelope:${live}`);
+  });
+
+  it('keeps the copy from before a failed database change through a later release', () => {
+    const bad = commit('src/server/db/migrations.ts');
+    fs.writeFileSync(file(`health-${bad.slice(0, 7)}`), 'unhealthy');
+    run();
+    const [first] = copies('pre-migration-');
+    commit('src/a.ts');
+    expect(run().status).toBe(0);
+    expect(copies('pre-migration-')).toContain(first);
+  });
+
+  it('tries an approved commit only once', () => {
+    const sha = commit('docker-compose.yml');
+    fs.writeFileSync(file(`health-${sha.slice(0, 7)}`), 'unhealthy');
+    run('approve', sha);
+    expect(run().status).toBe(1);
+    expect(run().stdout).toContain('HELD');
+  });
+
+  it('notices a rollback by hand before its own first release', () => {
+    run();
+    const newer = commit('src/a.ts').slice(0, 7);
+    fs.writeFileSync(file('app/docker-compose.override.yml'), image().replace(live, newer));
+    run();
+    fs.writeFileSync(file('app/docker-compose.override.yml'), image().replace(newer, live));
+    commit('src/b.ts');
+    expect(run().stdout).toContain('by hand');
   });
 
   it('releases nothing when checking or paused', () => {

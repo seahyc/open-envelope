@@ -53,7 +53,7 @@ install -m 755 "$here/openenvelope-autoupdate.sh" "$lib/$unit"
 install -m 755 "$here/../release-on-server.sh" "$lib/release-on-server.sh"
 ln -sfn "$lib/$unit" "$bin"
 install -d -m 700 -o "$user" "/var/lib/$unit"
-[[ -f $conf ]] || install -m 600 /dev/stdin "$conf" <<CONF
+[[ -f $conf ]] || install -m 640 -g "$(id -gn "$user")" /dev/stdin "$conf" <<CONF
 OE_DIR=$dir
 # A command that tells a person about failed and held releases; the message is added as its last argument.
 NOTIFY_CMD=
