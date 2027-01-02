@@ -19,6 +19,7 @@ state=${OE_STATE_DIR:-/var/lib/openenvelope-autoupdate}
 conf=${OE_CONF:-/etc/openenvelope-autoupdate.env}
 dir=${OE_DIR:-$(sed -n 's/^OE_DIR=//p' "$conf" 2>/dev/null || true)}
 dir=${dir:-$HOME/openenvelope}
+NOTIFY_CMD=${NOTIFY_CMD:-$(sed -n 's/^NOTIFY_CMD=//p' "$conf" 2>/dev/null | sed -E 's/^"(.*)"$/\1/' || true)}
 name=${OE_CONTAINER:-openenvelope}
 slug=${OE_SLUG:-seahyc/open-envelope}
 repo=${OE_REPO:-https://github.com/$slug.git}
@@ -38,9 +39,8 @@ report() {
   status "$message"
   [[ $verb != check ]] || return 0
   grep -qxF -- "$key" "$state/reported" 2>/dev/null && return 0
-  if [[ -n ${NOTIFY_CMD:-} ]]; then
-    sh -c "$NOTIFY_CMD \"\$1\"" notify "Open Envelope auto-update: $message" || { say "the notify command failed"; return 0; }
-  fi
+  [[ -n $NOTIFY_CMD ]] || return 0 # not told, so not marked as told
+  sh -c "$NOTIFY_CMD \"\$1\"" notify "Open Envelope auto-update: $message" || { say "the notify command failed"; return 0; }
   echo "$key" >>"$state/reported"
 }
 hold() {
@@ -120,7 +120,9 @@ case $verb in
   resume) rm -f "$state/paused"; say "resumed"; exit 0 ;;
   approve)
     [[ ${2:-} =~ ^[0-9a-f]{40}$ ]] || { say "approve needs the full 40 character commit id" >&2; exit 2; }
-    echo "$2" >"$state/approved"; say "approved $2"; exit 0 ;;
+    echo "$2" >"$state/approved"
+    [[ ! -f $state/reported ]] || sed -i "/$2/d" "$state/reported" # a second failure is news
+    say "approved $2"; exit 0 ;;
   run | check) ((EUID != 0)) || { say "run this as the user that runs the app, not as root" >&2; exit 2; } ;;
   *) say "unknown command $verb" >&2; exit 2 ;;
 esac
@@ -144,6 +146,8 @@ fi
 [[ -d $mirror ]] || git clone -q --bare "$repo" "$mirror"
 git -C "$mirror" fetch -q --prune "$repo" '+refs/heads/main:refs/heads/main' ||
   { stuck fetch "could not fetch the repository; will try again"; exit 1; }
+[[ ! -f $state/reported ]] || sed -i '/^stuck fetch$/d' "$state/reported"
+[[ $(read_state waiting) != *" fetch" ]] || rm -f "$state/waiting"
 target=$(git -C "$mirror" rev-parse refs/heads/main)
 tag=$(live_tag)
 current=$(git -C "$mirror" rev-parse --verify -q "$tag^{commit}") ||
@@ -191,6 +195,7 @@ fi
 if [[ -n $migration ]]; then
   copy=pre-migration-$(date -u +%Y%m%dT%H%M%SZ)-${target:0:7}.db
   docker exec -i "$name" sh -c 'set -eu; umask 077
+    trap '\''[ $? = 0 ] || rm -f "/data/$1"'\'' EXIT # a copy that does not check out is not kept
     sqlite3 -bail /data/openenvelope.db ".backup '\''/data/$1'\''"
     [ "$(sqlite3 "/data/$1" "PRAGMA journal_mode=DELETE; PRAGMA integrity_check;" | tail -n 1)" = ok ]' sh "$copy" </dev/null ||
     { stuck "copy $target" "could not copy the database before the change in ${target:0:7}; not releasing it"; exit 1; }
