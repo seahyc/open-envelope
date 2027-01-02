@@ -111,6 +111,28 @@ if (hasTools) {
       }
     });
 
+    it('leaves text messages out of the backup and keeps everything else', () => {
+      const f = makeFixture();
+      try {
+        const db = new Database(f.dbPath);
+        db.exec("CREATE TABLE sms_messages(id TEXT, body TEXT); INSERT INTO sms_messages VALUES ('a', 'zzprivatetext'), ('b', 'zzprivatetext')");
+        db.close();
+        expect(f.run(['backup']).status).toBe(0);
+        const daily = join(f.root, 'backups/daily');
+        const out = join(f.root, 'opened.tar.gz');
+        execFileSync('age', ['-d', '-i', join(f.root, 'id'), '-o', out, join(daily, readdirSync(daily)[0]!)]);
+        execFileSync('tar', ['-xzf', out, '-C', f.root, 'openenvelope.db', 'manifest.json']);
+        expect(readFileSync(join(f.root, 'openenvelope.db')).includes('zzprivatetext')).toBe(false);
+        expect(readFileSync(f.dbPath).includes('zzprivatetext')).toBe(true); // The live database is untouched.
+        expect(JSON.parse(readFileSync(join(f.root, 'manifest.json'), 'utf-8')).tables)
+          .toEqual({ accounts: 2, transactions: 3, schema_migrations: 3, sms_messages: 0 });
+        const restore = f.run(['restore-test', '--live', '--require-live-match']);
+        expect(restore.status, restore.stderr).toBe(0);
+      } finally {
+        f.cleanup();
+      }
+    });
+
     it('keeps 14 daily and 8 weekly archives and one copy per ISO week', () => {
       const f = makeFixture();
       try {

@@ -313,7 +313,7 @@ Plus existing Access JWT env for the rest of `/api/*`. Location, email, orders, 
 - 401 on location ingest has **no** body.
 - 401 on email ingest (bad HMAC / unknown mailbox), orders ingest (bad token), and webhook ingest (bad HMAC / bearer / unknown hook / replay) has **no** body.
 - Retention job deletes `location_points` older than 90 days and `inbound_mail` / `ingest_hook_events` (+ blobs) older than 30 days; does not delete visits or confirmed links.
-- SMS ingest never stores a message that looks like a one-time code. Only a per-feed counter moves; the text is not stored, logged or sent anywhere. Other forwarded texts are kept 90 days (`sms_messages`).
+- SMS ingest never stores a message that looks like a one-time code. Only a per-feed counter moves; the text is not stored, logged or sent anywhere. Other forwarded texts are kept 90 days (`sms_messages`) and left out of the offsite backup.
 - 401 on SMS ingest (bad or missing token) has **no** body.
 - Wallet zip passwords are typed in the browser and never stored (queued §16).
 
@@ -656,7 +656,7 @@ Some banks only send transaction alerts by SMS. iOS apps cannot read SMS, but a 
 | --- | --- |
 | `sender` (or `from`) | Wanted, but may be empty (a phone automation cannot always read a bank's sender name). Trimmed to 128 characters |
 | `body` (or `text`, `message`, `content`) | Required. At most 4000 characters |
-| `received_at` | Optional. ISO 8601 or Unix epoch, at most two days old and not in the future (five minutes of clock drift allowed). Anything else is ignored and the server's receive time is used, so a Shortcut can leave it out |
+| `received_at` | Optional. ISO 8601 or Unix epoch, at most 30 days old and not in the future (five minutes of clock drift allowed). Anything else is ignored and the server's receive time is used, so a Shortcut can leave it out |
 
 ### 19.2 Auth and limits
 

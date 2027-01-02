@@ -196,6 +196,7 @@ describe('SMS ingest', () => {
       expect(await at('11/12/2026, 4:52 PM', 'locale date')).toBe(NOW);
       expect(await at('11 Dec 2026 at 4:52 PM', 'shortcuts default date')).toBe(NOW);
       expect(await at('2027-01-01T00:00:00Z', 'future')).toBe(NOW);
+      expect(await at(NOW - 29 * 86_400_000, 'delivered late')).toBe(NOW - 29 * 86_400_000);
       expect(await at('2026-11-01T00:00:00Z', 'too old')).toBe(NOW);
       expect(await at({ nested: true }, 'not a date')).toBe(NOW);
     });
